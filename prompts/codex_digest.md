@@ -43,7 +43,7 @@ Fields:
   - impact: "high" or "medium".
   - code_url: the public code repository or package page for the work; an empty string if there is none.
   - license: the SPDX id of that repository's license; an empty string if unknown.
-  - cpu_demo: judge from the repository's README and documentation; you do not need to run anything. true if the docs show the code runs on CPU and a small example (a pretrained model, a toy system, or a short script) would plausibly finish on a laptop in under 10 minutes. false if it needs a GPU, a cluster, a paid API key, or a download larger than about 2 GB.
+  - hardware: judge from the repository's README and documentation; you do not need to run anything. "cpu" if a small example runs on a CPU; "gpu" if a small example needs one NVIDIA GPU with at most 16 GB of memory; "llm" if the package calls an LLM and a small example works with a local OpenAI-compatible endpoint; "gpu+llm" if it needs both and the GPU part fits in about 9 GB; "infeasible" if it needs more GPU memory, a cluster, a paid non-LLM API, private data, or a download larger than about 10 GB.
 - podcast_focus: 2 to 4 sentences telling a podcast host what to emphasize: which items lead, the how and why of each, and the takeaways for this reader.
 
 ## Candidates

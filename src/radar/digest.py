@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .builds.select import HARDWARE
 from .config import Config
 from .db import Store
 
@@ -48,7 +49,7 @@ CODEX_SCHEMA = {
                     "confidence",
                     "code_url",
                     "license",
-                    "cpu_demo",
+                    "hardware",
                 ],
                 "properties": {
                     "post_ids": {"type": "array", "items": {"type": "integer"}},
@@ -87,7 +88,7 @@ CODEX_SCHEMA = {
                     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                     "code_url": _S,
                     "license": _S,
-                    "cpu_demo": {"type": "boolean"},
+                    "hardware": {"type": "string", "enum": list(HARDWARE)},
                 },
             },
         },
