@@ -1,0 +1,125 @@
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from radar.builds.local import llm
+from radar.builds.local.docker import LocalError
+from radar.builds.local.llm import DEMO, DEMO_SMALL
+from radar.config import BuildsCfg, LlmCfg
+
+HOST = "http://localhost:11434"
+
+
+def make_cfg():
+    return SimpleNamespace(llm=LlmCfg(host=HOST), builds=BuildsCfg())
+
+
+class FakeHttp:
+    def __init__(self, tags=None, loaded=()):
+        self.tags = tags or []
+        self.loaded = list(loaded)
+        self.gets = []
+        self.posts = []
+
+    def get(self, url, timeout):
+        self.gets.append(url)
+        if url.endswith("/api/ps"):
+            return {"models": [{"name": m} for m in self.loaded]}
+        return {"models": [{"name": m} for m in self.tags]}
+
+    def post(self, url, payload, timeout):
+        self.posts.append((url, payload))
+
+
+def test_prepare_gpu_unloads_and_returns_no_llm_env():
+    http = FakeHttp(loaded=["a:1", "b:2"])
+    env = llm.prepare(make_cfg(), "gpu", http=http)
+    assert http.posts == [
+        (f"{HOST}/api/generate", {"model": "a:1", "keep_alive": 0}),
+        (f"{HOST}/api/generate", {"model": "b:2", "keep_alive": 0}),
+    ]
+    assert "OPENAI_BASE_URL" not in env
+
+
+def test_prepare_llm_loads_demo():
+    http = FakeHttp(loaded=["a:1"])
+    env = llm.prepare(make_cfg(), "llm", http=http)
+    assert http.posts[0] == (f"{HOST}/api/generate", {"model": "a:1", "keep_alive": 0})
+    assert http.posts[-1] == (f"{HOST}/api/generate", {"model": "radar-demo", "keep_alive": "2h"})
+    assert env == {
+        "OPENAI_BASE_URL": "http://host.docker.internal:11434/v1",
+        "OPENAI_API_KEY": "ollama",
+        "RADAR_DEMO_MODEL": "radar-demo",
+    }
+
+
+def test_prepare_gpu_llm_uses_small():
+    http = FakeHttp()
+    env = llm.prepare(make_cfg(), "gpu+llm", http=http)
+    assert env["RADAR_DEMO_MODEL"] == "radar-demo-small"
+    assert http.posts[-1][1]["model"] == DEMO_SMALL
+
+
+def test_prepare_cpu_unloads():
+    http = FakeHttp(loaded=["a:1"])
+    assert llm.prepare(make_cfg(), "cpu", http=http) == {}
+    assert len(http.posts) == 1
+
+
+def test_modelfile_bakes_context():
+    runs = []
+    seen = {}
+
+    def run(argv, timeout):
+        runs.append(list(argv))
+        if argv[1] == "create":
+            seen[argv[2]] = open(argv[argv.index("-f") + 1], encoding="utf-8").read()
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    llm.ensure_demo_models(make_cfg(), run=run)
+    assert seen[DEMO] == "FROM gpt-oss:20b\nPARAMETER num_ctx 32768"
+    assert seen[DEMO_SMALL] == "FROM qwen3.5:9b\nPARAMETER num_ctx 16384"
+    assert ["ollama", "pull", "gpt-oss:20b"] in runs
+    assert ["ollama", "pull", "qwen3.5:9b"] in runs
+
+
+def test_modelfile_deleted_after_create():
+    paths = []
+
+    def run(argv, timeout):
+        if argv[1] == "create":
+            paths.append(argv[argv.index("-f") + 1])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    llm.ensure_demo_models(make_cfg(), run=run)
+    import os
+
+    assert paths and not any(os.path.exists(p) for p in paths)
+
+
+def test_pull_failure_raises_fixed_phrase():
+    def run(argv, timeout):
+        return subprocess.CompletedProcess(argv, 1, stdout="secret", stderr="boom")
+
+    with pytest.raises(LocalError) as e:
+        llm.ensure_demo_models(make_cfg(), run=run)
+    assert "secret" not in str(e.value) and "boom" not in str(e.value)
+
+
+def test_model_present_reads_tags():
+    http = FakeHttp(tags=["radar-demo:latest"])
+    assert llm.model_present(make_cfg(), "radar-demo", http=http) is True
+    assert llm.model_present(make_cfg(), "radar-demo-small", http=http) is False
+
+
+def test_ollama_down_raises_local_error():
+    class Down:
+        def get(self, url, timeout):
+            raise OSError("refused")
+
+        def post(self, url, payload, timeout):
+            raise OSError("refused")
+
+    with pytest.raises(LocalError, match="Ollama is not running"):
+        llm.prepare(make_cfg(), "cpu", http=Down())
