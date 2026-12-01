@@ -465,6 +465,7 @@ def create_app(
 
     @app.post("/api/builds/key")
     def builds_key(payload: dict = Body(...)) -> dict:
+        from ..builds import token
         from ..builds.actions import ActionsError
         from ..builds.repo_init import set_secret
 
@@ -474,10 +475,19 @@ def create_app(
                 400,
                 f"that does not look like a Claude subscription token (under {_KEY_MIN} characters)",
             )
-        try:
-            set_secret(fresh(), key)
-        except ActionsError as e:
-            raise HTTPException(400, str(e)) from None
+        conf = fresh()
+        if conf.builds.runner == "actions":
+            try:
+                set_secret(conf, key)
+            except ActionsError as e:
+                raise HTTPException(400, str(e)) from None
+        else:
+            try:
+                token.set_token(key)
+            except Exception:  # noqa: BLE001 - keyring errors may quote the value
+                raise HTTPException(
+                    400, "could not store the token in Credential Manager"
+                ) from None
         return {"saved": True}
 
     @app.get("/api/builds/{day}")

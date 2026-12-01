@@ -199,6 +199,57 @@ SCHEMA: tuple[Field, ...] = (
         advanced=True,
     ),
     Field(
+        "builds",
+        "runner",
+        "choice",
+        "Where builds run",
+        choices=("local", "actions"),
+        help="On this PC in a Docker sandbox, or in a GitHub Actions workflow.",
+    ),
+    Field(
+        "builds",
+        "demo_model",
+        "str",
+        "Local model for agent demos",
+        help="An Ollama model name.",
+    ),
+    Field(
+        "builds",
+        "demo_model_small",
+        "str",
+        "Smaller model for GPU + LLM days",
+        help="An Ollama model name, used when the GPU is also busy with the digest model.",
+    ),
+    Field(
+        "builds", "demo_ctx", "int", "Context size for the demo model", 2048, 131072, advanced=True
+    ),
+    Field(
+        "builds",
+        "demo_ctx_small",
+        "int",
+        "Context size for the smaller model",
+        2048,
+        131072,
+        advanced=True,
+    ),
+    Field("builds", "plan_model", "str", "Planning model", advanced=True),
+    Field("builds", "implement_model", "str", "Building model", advanced=True),
+    Field("builds", "review_model", "str", "Review model", advanced=True),
+    Field("builds", "plan_turns", "int", "Planning turns (max)", 1, 200, advanced=True),
+    Field("builds", "implement_turns", "int", "Building turns (max)", 1, 200, advanced=True),
+    Field("builds", "review_turns", "int", "Review turns (max)", 1, 200, advanced=True),
+    Field("builds", "container_memory_gb", "int", "Container memory (GB)", 4, 28, advanced=True),
+    Field("builds", "container_cpus", "int", "Container CPUs", 1, 16, advanced=True),
+    Field("builds", "container_pids", "int", "Container process limit", 64, 65536, advanced=True),
+    Field(
+        "builds", "time_limit_min", "int", "Whole build time limit (min)", 15, 240, advanced=True
+    ),
+    Field("builds", "plan_timeout_min", "int", "Planning time limit (min)", 1, 120, advanced=True),
+    Field(
+        "builds", "implement_timeout_min", "int", "Building time limit (min)", 1, 120, advanced=True
+    ),
+    Field("builds", "review_timeout_min", "int", "Review time limit (min)", 1, 120, advanced=True),
+    Field(
         "podcasts",
         "enabled",
         "bool",

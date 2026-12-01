@@ -258,9 +258,57 @@ def test_builds_list_newest_first_with_running_job(client):
     assert client.get("/api/builds").json()["job"]["action"] == "build"
 
 
+def _set_runner(client, runner):
+    path = client.cfg.root / "config" / "config.toml"
+    path.write_text(f'[builds]\nrunner = "{runner}"\n', encoding="utf-8")
+
+
+def test_key_endpoint_local_runner_uses_keyring(client, monkeypatch):
+    from radar.builds import repo_init, token
+
+    _set_runner(client, "local")
+    saved, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda v: saved.append(v))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: secrets.append(key))
+    key = "sk-ant-oat01-" + "a" * 30
+    r = client.post("/api/builds/key", json={"key": f" {key}\n"}, headers=H)
+    assert r.status_code == 200 and r.json() == {"saved": True}
+    assert saved == [key] and secrets == []
+
+
+def test_key_endpoint_actions_runner_uses_secret(client, monkeypatch):
+    from radar.builds import repo_init, token
+
+    _set_runner(client, "actions")
+    saved, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda v: saved.append(v))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: secrets.append(key))
+    key = "sk-ant-oat01-" + "a" * 30
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 200 and secrets == [key] and saved == []
+
+
+def test_key_endpoint_never_echoes_token(client, monkeypatch):
+    from radar.builds import token
+
+    _set_runner(client, "local")
+    key = "sk-ant-oat01-" + "b" * 30
+
+    def boom(v):
+        raise RuntimeError("keyring broke on " + v)
+
+    monkeypatch.setattr(token, "set_token", boom)
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 400 and key not in r.text and "b" * 10 not in r.text
+    monkeypatch.setattr(token, "set_token", lambda v: None)
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 200 and key not in r.text
+
+
 def test_builds_key_goes_to_the_repo_secret_and_is_never_echoed(client, monkeypatch):
     from radar.builds import repo_init
 
+    _set_runner(client, "actions")
     saved = []
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: saved.append(key))
     key = "sk-ant-oat01-" + "a" * 30
@@ -274,6 +322,8 @@ def test_builds_key_goes_to_the_repo_secret_and_is_never_echoed(client, monkeypa
 def test_builds_key_failure_is_a_fixed_phrase(client, monkeypatch):
     from radar.builds import repo_init
     from radar.builds.actions import ActionsError
+
+    _set_runner(client, "actions")
 
     def boom(cfg, key):
         raise ActionsError("could not store the secret")

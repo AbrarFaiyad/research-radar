@@ -66,7 +66,7 @@ def test_docker_settings_are_gone(cfg):
         assert not hasattr(cfg.builds, name)
     for name in ("allow_hosts", "claude_model", "max_turns"):
         assert not hasattr(cfg.builds, name)
-    assert not [i for i in settings.BY_ID if i.startswith("builds.") and "cpus" in i]
+    assert "builds.cpus" not in settings.BY_ID and "builds.memory_gb" not in settings.BY_ID
 
 
 def test_old_config_keys_are_ignored(tmp_path):
@@ -127,6 +127,92 @@ def test_builds_settings_validate(tmp_root):
         settings.save(tmp_root, {"builds.mode": "later", "builds.repo": "not a repo"})
     assert set(e.value.errors) == {"builds.mode", "builds.repo"}
     settings.save(tmp_root, {"builds.repo": "AbrarFaiyad/daily-builds", "builds.enabled": True})
+
+
+def test_builds_defaults():
+    from radar.config import BuildsCfg
+
+    b = BuildsCfg()
+    assert (b.runner, b.demo_model, b.demo_ctx) == ("local", "gpt-oss:20b", 32768)
+    assert (b.demo_model_small, b.demo_ctx_small) == ("qwen3.5:9b", 16384)
+    assert (b.plan_model, b.implement_model, b.review_model) == ("haiku", "haiku", "sonnet")
+    assert (b.plan_turns, b.implement_turns, b.review_turns) == (20, 60, 30)
+    assert (b.container_memory_gb, b.container_cpus, b.container_pids) == (24, 12, 4096)
+    assert b.time_limit_min == 90
+    assert (b.plan_timeout_min, b.implement_timeout_min, b.review_timeout_min) == (10, 30, 15)
+
+
+def test_runner_choice_validated():
+    cur = {}
+    with pytest.raises(settings.SettingsError) as e:
+        settings.validate({"builds.runner": "cloud"}, cur)
+    assert "builds.runner" in e.value.errors
+    assert settings.validate({"builds.runner": "actions"}, cur) == {"builds.runner": "actions"}
+
+
+@pytest.mark.parametrize(
+    "key,lo,hi",
+    [
+        ("container_memory_gb", 4, 28),
+        ("container_cpus", 1, 16),
+        ("time_limit_min", 15, 240),
+        ("plan_turns", 1, 200),
+        ("implement_turns", 1, 200),
+        ("review_turns", 1, 200),
+        ("demo_ctx", 2048, 131072),
+        ("demo_ctx_small", 2048, 131072),
+        ("plan_timeout_min", 1, 120),
+        ("implement_timeout_min", 1, 120),
+        ("review_timeout_min", 1, 120),
+    ],
+)
+def test_ranges(key, lo, hi):
+    f = settings.BY_ID[f"builds.{key}"]
+    assert settings.coerce(f, lo) == lo and settings.coerce(f, hi) == hi
+    for bad in (lo - 1, hi + 1):
+        with pytest.raises(ValueError):
+            settings.coerce(f, bad)
+
+
+def test_advanced_builds_fields():
+    for key in (
+        "plan_model",
+        "implement_model",
+        "review_model",
+        "plan_turns",
+        "implement_turns",
+        "review_turns",
+        "container_memory_gb",
+        "container_cpus",
+        "container_pids",
+        "time_limit_min",
+        "demo_ctx",
+        "demo_ctx_small",
+        "plan_timeout_min",
+        "implement_timeout_min",
+        "review_timeout_min",
+    ):
+        assert settings.BY_ID[f"builds.{key}"].advanced, key
+    assert not settings.BY_ID["builds.runner"].advanced
+    assert settings.BY_ID["builds.runner"].choices == ("local", "actions")
+
+
+def test_token_roundtrip(monkeypatch):
+    import sys
+    import types
+
+    from radar.builds import token
+
+    store = {}
+    fake = types.ModuleType("keyring")
+    fake.set_password = lambda s, u, p: store.__setitem__((s, u), p)
+    fake.get_password = lambda s, u: store.get((s, u))
+    monkeypatch.setitem(sys.modules, "keyring", fake)
+    assert token.get_token() is None
+    token.set_token("x" * 40)
+    assert token.get_token() == "x" * 40
+    assert list(store) == [("research-radar", "claude-subscription-token")]
+    assert (token.SERVICE, token.USERNAME) == ("research-radar", "claude-subscription-token")
 
 
 def test_enabling_builds_requires_repo(tmp_root):
