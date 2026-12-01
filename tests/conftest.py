@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from radar.builds import actions
+from radar.builds.local import docker as local_docker
 from radar.config import BuildsCfg, EmailCfg, NotebookLMCfg, PodcastsCfg, load_config
 from radar.db import Store
 
@@ -128,6 +129,25 @@ def _no_real_gh(monkeypatch):
         raise AssertionError("tests must not run the real gh")
 
     monkeypatch.setattr(actions, "gh", refuse)
+
+
+REAL_DOCKER = local_docker.docker
+
+
+@pytest.fixture
+def real_docker():
+    """The real docker wrapper, for a test that fakes subprocess.run underneath it."""
+    return REAL_DOCKER
+
+
+@pytest.fixture(autouse=True)
+def _no_real_docker(monkeypatch):
+    """No test may run the real docker: tests inject a fake, or the call fails loudly."""
+
+    def refuse(*a, **k):
+        raise AssertionError("tests must not run the real docker")
+
+    monkeypatch.setattr(local_docker, "docker", refuse)
 
 
 @pytest.fixture
