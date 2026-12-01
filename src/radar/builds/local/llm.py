@@ -98,7 +98,7 @@ def _post(cfg: Config, http: Http | None, payload: dict[str, Any], timeout: floa
 def _run(cfg_run: RunFn | None, args: list[str], timeout: float) -> bool:
     fn = cfg_run if cfg_run is not None else globals()["ollama"]
     try:
-        return fn(["ollama", *args], timeout).returncode == 0
+        return fn(args, timeout).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 

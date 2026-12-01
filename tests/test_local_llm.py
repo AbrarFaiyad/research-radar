@@ -73,22 +73,22 @@ def test_modelfile_bakes_context():
 
     def run(argv, timeout):
         runs.append(list(argv))
-        if argv[1] == "create":
-            seen[argv[2]] = open(argv[argv.index("-f") + 1], encoding="utf-8").read()
+        if argv[0] == "create":
+            seen[argv[1]] = open(argv[argv.index("-f") + 1], encoding="utf-8").read()
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     llm.ensure_demo_models(make_cfg(), run=run)
     assert seen[DEMO] == "FROM gpt-oss:20b\nPARAMETER num_ctx 32768"
     assert seen[DEMO_SMALL] == "FROM qwen3.5:9b\nPARAMETER num_ctx 16384"
-    assert ["ollama", "pull", "gpt-oss:20b"] in runs
-    assert ["ollama", "pull", "qwen3.5:9b"] in runs
+    assert ["pull", "gpt-oss:20b"] in runs
+    assert ["pull", "qwen3.5:9b"] in runs
 
 
 def test_modelfile_deleted_after_create():
     paths = []
 
     def run(argv, timeout):
-        if argv[1] == "create":
+        if argv[0] == "create":
             paths.append(argv[argv.index("-f") + 1])
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
@@ -123,3 +123,20 @@ def test_ollama_down_raises_local_error():
 
     with pytest.raises(LocalError, match="Ollama is not running"):
         llm.prepare(make_cfg(), "cpu", http=Down())
+
+
+def test_default_runner_argv_and_env(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        seen["env"] = kw["env"]
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(llm.shutil, "which", lambda name: "C:/bin/ollama.exe")
+    monkeypatch.setattr(llm.subprocess, "run", fake_run)
+    monkeypatch.setenv("RADAR_SECRET_TOKEN", "x")
+    llm.ensure_demo_models(make_cfg())
+    assert seen["argv"][:3] == ["C:/bin/ollama.exe", "create", "radar-demo-small"]
+    assert "RADAR_SECRET_TOKEN" not in seen["env"]
+    assert {k.upper() for k in seen["env"]} <= set(llm.ENV_ALLOW)
