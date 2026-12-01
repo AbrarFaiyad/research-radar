@@ -115,6 +115,8 @@ def run_argv(
         name,
         "--label",
         LABEL,
+        "--add-host",
+        "host.docker.internal:host-gateway",
         "--cap-drop",
         "ALL",
         "--security-opt",

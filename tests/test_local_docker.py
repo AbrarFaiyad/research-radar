@@ -49,6 +49,8 @@ def test_run_argv_flags(cfg, tmp_path):
     ):
         assert flag in a
     assert "--gpus" not in a
+    i = a.index("--add-host")
+    assert a[i + 1] == "host.docker.internal:host-gateway"
     mounts = [a[i + 1] for i, x in enumerate(a) if x in ("-v", "--volume", "--mount")]
     assert mounts == [f"{tmp_path.resolve()}:/out"]
     assert a[-1] == image_tag()
