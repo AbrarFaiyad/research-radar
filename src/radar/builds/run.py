@@ -19,6 +19,7 @@ from pathlib import Path
 from radar.builds import actions as actions_module
 from radar.builds import scan
 from radar.builds.actions import ActionsError
+from radar.builds.local.runner import hardware_block
 from radar.builds.select import History, HistoryCorrupt, folder_name, pick
 
 DONE = ("published", "did_not_run")
@@ -34,7 +35,7 @@ NOT_FOUND = "workflow started but run not found"
 UNREADABLE = actions_module.UNREADABLE
 PROMPT_MAX_CHARS = 60_000
 PROMPT_BLOCKING = ("personal information", "local path", "secret pattern")
-TEMPLATE_RE = re.compile(r"\{\{(DAY|FIELD_PROFILE|ITEM_JSON)\}\}")
+TEMPLATE_RE = re.compile(r"\{\{(DAY|FIELD_PROFILE|ITEM_JSON|HARDWARE)\}\}")
 
 
 @dataclass
@@ -49,12 +50,13 @@ class BuildRecord:
     run_id: int | None = None
 
 
-def render_prompt(template: str, day: str, item: dict, profile: str) -> str:
+def render_prompt(template: str, day: str, item: dict, profile: str, *, hardware: str) -> str:
     """Fill the template in one pass, so text inside a value is never treated as a placeholder."""
     values = {
         "DAY": day,
         "FIELD_PROFILE": profile.strip(),
         "ITEM_JSON": json.dumps(item, indent=2, ensure_ascii=False),
+        "HARDWARE": hardware,
     }
     return TEMPLATE_RE.sub(lambda m: values[m.group(1)], template)
 
@@ -216,7 +218,10 @@ def run_build(
     folder = folder_name(day, cand.package, cand.title)
     try:
         template = (cfg.root / "prompts" / "build_task.md").read_text(encoding="utf-8")
-        prompt = render_prompt(template, day, cand.item, profile)
+        # GitHub-hosted runners have no GPU and no local LLM
+        prompt = render_prompt(
+            template, day, cand.item, profile, hardware=hardware_block("cpu", cfg)
+        )
     except OSError:
         return finish("failed", "could not prepare the build prompt")
     if len(prompt) > PROMPT_MAX_CHARS:

@@ -418,6 +418,7 @@ def test_render_prompt_braces_cannot_inject():
         "2026-11-21",
         {"title": "{{FIELD_PROFILE}} {day} {0}"},
         "prof",
+        hardware="",
     )
     assert out.count("prof") == 1 and "{{FIELD_PROFILE}} {day} {0}" in out
     assert "{x}" in out
@@ -427,11 +428,31 @@ def test_template_requirements():
     from radar.config import REPO_ROOT
 
     text = (REPO_ROOT / "prompts" / "build_task.md").read_text(encoding="utf-8")
-    for needle in ("CPU only", "output/", "BUILD_LOG.md", "real output", "requirements.txt"):
+    for needle in ("output/", "BUILD_LOG.md", "real output", "requirements.txt"):
         assert needle in text
-    for gone in ("/work", "test_demo.py", "Docker", "proxy"):
+    for gone in ("/work", "test_demo.py", "Docker", "proxy", "CPU only"):
         assert gone not in text
-    assert run_mod.TEMPLATE_RE.findall(text) == ["DAY", "FIELD_PROFILE", "ITEM_JSON"]
+    assert run_mod.TEMPLATE_RE.findall(text) == ["DAY", "FIELD_PROFILE", "ITEM_JSON", "HARDWARE"]
+    assert "\n{{HARDWARE}}\n" in text
+
+
+def test_render_prompt_fills_hardware():
+    out = render_prompt(
+        "Rules:\n{{HARDWARE}}\n{{ITEM_JSON}}",
+        "2026-11-21",
+        {"title": "{{HARDWARE}} {{DAY}}"},
+        "prof",
+        hardware="- Use CPU only. No GPU, no CUDA.",
+    )
+    assert out.startswith("Rules:\n- Use CPU only. No GPU, no CUDA.\n")
+    assert "{{HARDWARE}} {{DAY}}" in out and out.count("Use CPU only") == 1
+
+
+def test_actions_build_prompt_says_cpu_only(on_cfg, digest, result):
+    fake = FakeActions()
+    go(on_cfg, digest, result, actions=fake)
+    prompt = next(c[2] for c in fake.calls if c[0] == "dispatch")
+    assert "Use CPU only. No GPU, no CUDA." in prompt and "{{HARDWARE}}" not in prompt
 
 
 def test_prompt_asks_for_notebook():
