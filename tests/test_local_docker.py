@@ -91,6 +91,15 @@ def test_image_tag_changes_with_dockerfile(tmp_path, monkeypatch):
     assert t1.startswith("radar-build:") and len(t1) == len("radar-build:") + 12
 
 
+def test_image_tag_ignores_line_endings(tmp_path, monkeypatch):
+    f = tmp_path / "Dockerfile"
+    monkeypatch.setattr(dk, "DOCKERFILE", f)
+    f.write_bytes(b"FROM a\nRUN x\n")
+    lf = image_tag()
+    f.write_bytes(b"FROM a\r\nRUN x\r\n")
+    assert image_tag() == lf
+
+
 def test_available_false_when_docker_fails():
     assert available(Fake(cp(1))) is False
     assert available(Fake(cp(0))) is True
@@ -162,5 +171,6 @@ def test_dockerfile_pins_and_drops_root():
     assert ":" in froms[0] and "latest" not in froms[0]
     assert "@anthropic-ai/claude-code@2.1.329" in DOCKERFILE_TEXT
     assert "USER builder" in lines
+    assert "sha256sum -c" in DOCKERFILE_TEXT
     assert "sudo" not in DOCKERFILE_TEXT.lower()
     assert "WORKDIR /out/work" in lines

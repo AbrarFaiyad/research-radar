@@ -76,7 +76,8 @@ def _ok(run: DockerFn | None, args: list[str], timeout: float = DOCKER_TIMEOUT_S
 
 
 def image_tag() -> str:
-    return "radar-build:" + hashlib.sha256(DOCKERFILE.read_bytes()).hexdigest()[:12]
+    data = DOCKERFILE.read_bytes().replace(b"\r\n", b"\n")
+    return "radar-build:" + hashlib.sha256(data).hexdigest()[:12]
 
 
 def available(run: DockerFn | None = None) -> bool:
