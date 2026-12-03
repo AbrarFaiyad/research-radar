@@ -1066,3 +1066,41 @@ def test_local_building_record_has_a_start_time(local_cfg, digest, result):
 def test_local_limit_covers_build_and_publish(local_cfg):
     local_cfg.builds.time_limit_min = 90
     assert run_mod.local_limit_min(local_cfg) >= 90 + 20 + 10
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["publish timed out", "could not reach GitHub", "could not read the workflow run"],
+)
+def test_publish_that_may_still_land_stays_building(local_cfg, digest, result, reason):
+    rec = go_local(local_cfg, digest, result, FakeLocal(publish=(88, "failed", reason)))
+    assert (rec.status, rec.run_id, rec.runner) == ("building", 88, "local")
+    assert records(local_cfg)["status"] == "building"
+    assert history(local_cfg) == {"published": [], "attempts": []}
+    fake = FakeActions(state="success")
+    done = sync_builds(local_cfg, actions=fake, log=lambda *_: None)
+    assert [(r.status, r.runner, r.run_id) for r in done] == [("published", "local", 88)]
+    assert records(local_cfg)["url"] == actions_module.url(local_cfg, rec.folder)
+
+
+def test_publish_failure_that_cannot_land_stays_failed(local_cfg, digest, result):
+    rec = go_local(
+        local_cfg, digest, result, FakeLocal(publish=(88, "failed", "publish step failed"))
+    )
+    assert (rec.status, rec.reason, rec.run_id) == ("failed", "publish step failed", 88)
+
+
+def test_preflight_crash_is_a_failed_local_build(local_cfg, digest, result):
+    fake = FakeLocal()
+
+    def boom():
+        raise RuntimeError("docker exploded at C:/Users/secret")
+
+    fake.available = boom
+    logs = []
+    rec = go_local(local_cfg, digest, result, fake, log=logs.append)
+    assert (rec.status, rec.reason, rec.runner) == ("failed", "local build failed", "local")
+    data = json.loads((digest / "build.json").read_text("utf-8"))
+    assert (data["status"], data["reason"]) == ("failed", "local build failed")
+    assert "run_local" not in fake.names()
+    assert not any("secret" in m for m in logs)

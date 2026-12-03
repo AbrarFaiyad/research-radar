@@ -35,6 +35,7 @@ RESULT_STATUSES = ("published", "did_not_run")
 SECRET_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 GONE = "workflow run no longer exists"
 UNREADABLE = "could not read the workflow run"
+UNREACHABLE = "could not reach GitHub"
 GONE_RE = re.compile(r"\b404\b|not found", re.IGNORECASE)
 # Step names of the publish job in template/build.yml, read to tell the failures apart.
 NO_OUTPUT_STEPS = ("Download artifact", "Check artifact")
@@ -252,7 +253,7 @@ def wait_run(
                 return str(data.get("conclusion") or "failure")
         if clock() - start >= limit_s:
             if not reached:
-                raise ActionsError("could not reach GitHub")
+                raise ActionsError(UNREACHABLE)
             return "building"
         sleep(POLL_S)
 

@@ -62,6 +62,8 @@ LEAK_BLOCKED = "leak scan blocked the build"
 LOCAL_FAILED = "local build failed"
 INTERRUPTED = "build was interrupted"
 DEMO_MODELS = {"llm": llm_module.DEMO, "gpu+llm": llm_module.DEMO_SMALL}
+# wait_publish failures after which the incoming run may still have published
+MAY_STILL_PUBLISH = (publish_module.TIMED_OUT, actions_module.UNREACHABLE, UNREADABLE)
 LOCAL_MARGIN_MIN = 10  # setup, container stop, leak scan and push around the timed parts
 
 
@@ -298,9 +300,9 @@ def _build_on_pc(
                     status, reason = "failed", str(exc)
                 else:
                     run_id, status, reason = local.wait_publish(cfg, folder, since)
-                    if (status, reason) == ("failed", publish_module.TIMED_OUT) and run_id:
-                        # the incoming run may still publish: sync_builds finishes it later
-                        status, reason = "building", ""
+                    if status == "failed" and reason in MAY_STILL_PUBLISH and run_id:
+                        # the incoming run may have published: sync_builds finishes it later
+                        status = "building"
         elif status not in ("failed", "blocked"):
             status, reason = "failed", LOCAL_FAILED
     except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
@@ -433,7 +435,11 @@ def run_build(
         return finish("skipped", "build prompt contains personal information")
 
     if on_pc:
-        why = _local_preflight(cfg, hardware, local)
+        try:
+            why = _local_preflight(cfg, hardware, local)
+        except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
+            log(f"builds: local build crashed: {exc.__class__.__name__}")
+            return finish("failed", LOCAL_FAILED)
         if why:
             return finish("skipped", why)
         # Written now, so a crash while building is found and closed by the next local run.
