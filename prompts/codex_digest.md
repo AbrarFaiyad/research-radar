@@ -19,6 +19,8 @@ Reject:
 
 If fewer than {min_items} posts meet this bar, keep only those and say so in the overview. Never pad the list with weak items. List every rejected post id in `rejected` with a short reason.
 
+If a "Covered before" section is present, compare every item with it and with the "Links match covered work" line under a candidate. Label an item "repeat" if it is the same work with nothing material added, "update" if it is covered work with a real new result, version, or follow-up, and "new" otherwise. Repeats do not count toward {min_items}.
+
 ## Step 2: Find sources
 
 For each kept item, use web search to find the primary source: the arXiv page, DOI landing page, journal article, dataset page, or GitHub README. Prefer the primary source over news coverage. If a post links a short URL or only names the work, search by title, authors, and key terms. Then search broadly for related coverage: news reports, blog posts, code, prior work it builds on, and competing approaches. Put the primary source in `primary_url` and up to 5 other useful sources in `sources`.
@@ -44,8 +46,12 @@ Fields:
   - code_url: the public code repository or package page for the work; an empty string if there is none.
   - license: the SPDX id of that repository's license; an empty string if unknown.
   - hardware: judge from the repository's README and documentation; you do not need to run anything. "cpu" if a small example runs on a CPU; "gpu" if a small example needs one NVIDIA GPU with at most 16 GB of memory; "llm" if the package calls an LLM and a small example works with a local OpenAI-compatible endpoint; "gpu+llm" if it needs both and the GPU part fits in about 9 GB; "infeasible" if it needs more GPU memory, a cluster, a paid non-LLM API, private data, or a download larger than about 10 GB.
+  - novelty: "new", "update", or "repeat", as described in Step 1.
+  - prior_title: for "update" or "repeat", the title of the covered work exactly as listed under "Covered before"; otherwise an empty string.
+  - whats_new: for "update", 1 to 2 sentences on what changed since the earlier coverage; otherwise an empty string.
+  - topics: 2 to 5 short lowercase topic names for the work (for example "machine-learned potentials").
 - podcast_focus: 2 to 4 sentences telling a podcast host what to emphasize: which items lead, the how and why of each, and the takeaways for this reader.
 
-## Candidates
+{covered}## Candidates
 
 {items}

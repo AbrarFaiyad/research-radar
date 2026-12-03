@@ -115,6 +115,12 @@ class PodcastsCfg:
     repo: str = ""  # owner/name of the public GitHub repo whose releases hold the episodes
 
 
+@dataclass
+class KnowledgeCfg:
+    enabled: bool = True  # drop work already covered in earlier digests
+    covered_limit: int = 300  # most recent covered works listed for Codex
+
+
 def default_builds_dir(windows: bool | None = None, env: Mapping[str, str] | None = None) -> Path:
     """Build data lives in the user's local app data, outside the repo and any synced folder
     (sync would upload records and logs)."""
@@ -141,6 +147,7 @@ class Config:
     email: EmailCfg = field(default_factory=EmailCfg)
     builds: BuildsCfg = field(default_factory=BuildsCfg)
     podcasts: PodcastsCfg = field(default_factory=PodcastsCfg)
+    knowledge: KnowledgeCfg = field(default_factory=KnowledgeCfg)
     source: Path | None = None  # the TOML file this config came from
 
     @property
@@ -203,5 +210,6 @@ def load_config(path: Path | None = None, root: Path = REPO_ROOT) -> Config:
         email=_section(raw, "email", EmailCfg),
         builds=_section(raw, "builds", BuildsCfg),
         podcasts=_section(raw, "podcasts", PodcastsCfg),
+        knowledge=_section(raw, "knowledge", KnowledgeCfg),
         source=path.resolve() if path.exists() else None,
     )

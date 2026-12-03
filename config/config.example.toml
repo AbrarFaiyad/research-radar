@@ -108,3 +108,8 @@ time_limit_min = 90       # the whole build, from the first pass to the publish
 # published. Off until you set `repo`.
 enabled = false
 repo = ""                 # owner/name of the public GitHub repo that receives the episodes
+
+[knowledge]
+# Remember which works earlier digests covered; drop repeats and label updates.
+enabled = true
+covered_limit = 300       # most recent covered works listed for Codex (0 to 2000)

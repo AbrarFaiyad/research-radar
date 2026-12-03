@@ -264,6 +264,22 @@ SCHEMA: tuple[Field, ...] = (
         pattern=r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$",
         message="must look like owner/name",
     ),
+    Field(
+        "knowledge",
+        "enabled",
+        "bool",
+        "Skip work covered in earlier digests",
+        help="Codex sees what past digests covered; repeats are dropped and updates labelled.",
+    ),
+    Field(
+        "knowledge",
+        "covered_limit",
+        "int",
+        "Covered works shown to Codex",
+        0,
+        2000,
+        advanced=True,
+    ),
 )
 BY_ID = {f.id: f for f in SCHEMA}
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -309,6 +325,7 @@ def _default(f: Field) -> Any:
         "email": config.EmailCfg,
         "builds": config.BuildsCfg,
         "podcasts": config.PodcastsCfg,
+        "knowledge": config.KnowledgeCfg,
     }[f.section]
     for d in dc_fields(cls):
         if d.name == f.key:

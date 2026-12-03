@@ -178,6 +178,7 @@ def test_schema_covers_every_config_section():
         "email",
         "builds",
         "podcasts",
+        "knowledge",
     }
 
 
