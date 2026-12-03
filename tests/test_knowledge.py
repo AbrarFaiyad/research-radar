@@ -64,7 +64,6 @@ def test_merge_day_new_work_topics_package():
     g = Graph()
     it = _item(
         code_url="https://github.com/Foo/Bar",
-        sources=["https://pypi.org/project/barpkg/"],
         topics=["  Foundation  Potentials ", "MLIP"],
     )
     delta = merge_day(g, "2026-12-01", "2026-12-01", [it])
@@ -73,27 +72,96 @@ def test_merge_day_new_work_topics_package():
     assert "t:foundation potentials" in g.nodes
     assert "t:mlip" in g.nodes
     assert "p:foo/bar" in g.nodes
-    assert "p:barpkg" in g.nodes
     kinds = {(e["kind"], e["dst"]) for e in g.edges}
     assert ("about", "t:mlip") in kinds
     assert ("uses", "p:foo/bar") in kinds
-    assert {n["id"] if "id" in n else n for n in delta["nodes"]}
+    assert {n["id"] for n in delta["nodes"]} == {
+        "w:arxiv:2611.00001", "t:foundation potentials", "t:mlip", "p:foo/bar"}
     assert len(delta["edges"]) == len(g.edges)
     w = g.nodes["w:arxiv:2611.00001"]
     assert w["first"] == "2026-12-01" and w["last"] == "2026-12-01"
 
 
-def test_update_item_adds_updates_edge_and_refreshes_last():
+def test_update_matched_by_url_makes_update_node():
     g = Graph()
     merge_day(g, "2026-12-01", "2026-12-01", [_item()])
-    upd = _item(title="Work A v2", novelty="update", prior_title="Work A",
+    upd = _item(title="Work A v2", novelty="update", whats_new="Adds X",
                 url="https://arxiv.org/abs/2611.00001v2")
     merge_day(g, "2026-12-05", "2026-12-05", [upd])
     works = [i for i, n in g.nodes.items() if i.startswith("w:")]
-    assert len(works) == 1
-    assert g.nodes[works[0]]["last"] == "2026-12-05"
-    assert g.nodes[works[0]]["first"] == "2026-12-01"
-    assert any(e["kind"] == "updates" and e["src"] == works[0] for e in g.edges)
+    assert works == ["w:arxiv:2611.00001"]
+    w = g.nodes[works[0]]
+    assert w["last"] == "2026-12-05" and w["first"] == "2026-12-01"
+    u = g.nodes["u:arxiv:2611.00001:2026-12-05"]
+    assert u["kind"] == "update" and u["label"] == "Adds X"
+    assert {"kind": "updates", "src": "u:arxiv:2611.00001:2026-12-05",
+            "dst": works[0], "day": "2026-12-05"} in g.edges
+    assert all(e["src"] != e["dst"] for e in g.edges)
+
+
+def test_update_by_prior_title_and_new_topic_links_work():
+    g = Graph()
+    merge_day(g, "2026-12-01", "2026-12-01", [_item(topics=["mlip"])])
+    upd = _item(title="Renamed", url="https://example.com/other", novelty="update",
+                prior_title="Work A", topics=["diffusion"])
+    merge_day(g, "2026-12-05", "2026-12-05", [upd])
+    assert len([i for i in g.nodes if i.startswith("w:")]) == 1
+    assert any(e["kind"] == "about" and e["src"] == "w:arxiv:2611.00001"
+               and e["dst"] == "t:diffusion" for e in g.edges)
+    assert g.nodes["u:arxiv:2611.00001:2026-12-05"]["label"] == "Renamed"
+
+
+def test_unmatched_update_is_new_work():
+    g = Graph()
+    upd = _item(novelty="update", prior_title="Never seen")
+    merge_day(g, "2026-12-05", "2026-12-05", [upd])
+    assert list(g.nodes) == ["w:arxiv:2611.00001"]
+    assert all(e["src"] != e["dst"] for e in g.edges)
+
+
+def test_github_primary_no_self_uses_edge():
+    g = Graph()
+    merge_day(g, "2026-12-01", "2026-12-01",
+              [_item("Tool", "https://github.com/a/x", code_url="https://github.com/a/x")])
+    assert not any(e["kind"] == "uses" for e in g.edges)
+
+
+def test_sources_not_used_for_matching():
+    g = Graph()
+    shared = ["https://example.com/related"]
+    merge_day(g, "2026-12-01", "2026-12-01", [
+        _item("A", "https://arxiv.org/abs/2611.00001", sources=shared),
+        _item("B", "https://arxiv.org/abs/2611.00002", sources=shared)])
+    assert len([i for i in g.nodes if i.startswith("w:")]) == 2
+
+
+def test_old_items_without_novelty_are_new():
+    g = Graph()
+    merge_day(g, "2026-12-01", "2026-12-01", [_item(), _item("Other", "https://arxiv.org/abs/2611.00009")])
+    assert len([i for i in g.nodes if i.startswith("w:")]) == 2
+    assert not any(n["kind"] == "update" for n in g.nodes.values())
+
+
+def test_merge_day_idempotent():
+    g = Graph()
+    it = _item(topics=["mlip"], novelty="new")
+    merge_day(g, "2026-12-01", "2026-12-01", [it])
+    snap = json.dumps([g.nodes, g.edges], sort_keys=True)
+    merge_day(g, "2026-12-01", "2026-12-01", [it])
+    assert json.dumps([g.nodes, g.edges], sort_keys=True) == snap
+
+
+def test_load_validates_shape(tmp_path):
+    p = tmp_path / "g.json"
+    for bad in ('{"nodes": {"a": 1}, "edges": []}',
+                '{"nodes": {}, "edges": [{"kind": "about"}]}',
+                '{"nodes": []}'):
+        p.write_text(bad, encoding="utf-8")
+        with pytest.raises(GraphCorrupt):
+            Graph.load(p)
+    p.write_bytes(bytes([0xff, 0xfe, 0x00, 0x62]))
+    with pytest.raises(GraphCorrupt):
+        Graph.load(p)
 
 
 def test_same_work_twice_same_day_one_node_no_dup_edges():

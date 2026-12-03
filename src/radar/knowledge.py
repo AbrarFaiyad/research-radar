@@ -30,15 +30,21 @@ class Graph:
         path = Path(path)
         if not path.exists():
             return cls()
-        text = path.read_text(encoding="utf-8")
-        if not text.strip():
-            return cls()
         try:
+            text = path.read_text(encoding="utf-8")
+            if not text.strip():
+                return cls()
             data = json.loads(text)
             nodes, edges = data["nodes"], data["edges"]
             if not isinstance(nodes, dict) or not isinstance(edges, list):
                 raise TypeError("bad shape")
-        except (ValueError, KeyError, TypeError) as exc:
+            if not all(isinstance(n, dict) and "kind" in n and "label" in n
+                       for n in nodes.values()):
+                raise TypeError("bad node")
+            if not all(isinstance(e, dict) and {"kind", "src", "dst"} <= e.keys()
+                       for e in edges):
+                raise TypeError("bad edge")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             raise GraphCorrupt(f"{path}: {exc}") from exc
         return cls(nodes=nodes, edges=edges)
 
@@ -106,10 +112,8 @@ def find_work(g: Graph, keys: set[str]) -> str | None:
     return None
 
 
-def _source_urls(item: dict) -> list[str]:
+def _item_urls(item: dict) -> list[str]:
     urls = [item.get("primary_url"), item.get("code_url")]
-    for s in item.get("sources") or []:
-        urls.append(s.get("url") if isinstance(s, dict) else s)
     return [u for u in urls if isinstance(u, str) and u]
 
 
@@ -124,25 +128,36 @@ def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
 
     def edge(kind: str, src: str, dst: str) -> None:
         sig = (kind, src, dst, day)
-        if sig not in seen:
-            seen.add(sig)
-            e = {"kind": kind, "src": src, "dst": dst, "day": day}
-            g.edges.append(e)
-            new_edges.append(e)
+        if src == dst or sig in seen:
+            return
+        seen.add(sig)
+        e = {"kind": kind, "src": src, "dst": dst, "day": day}
+        g.edges.append(e)
+        new_edges.append(e)
 
     for item in items:
         title = item.get("title") or ""
-        urls = _source_urls(item)
-        keys = match_keys(urls, title)
+        keys = match_keys(_item_urls(item), title)
         if not keys:
             continue
         wid = find_work(g, keys)
+        is_update = item.get("novelty") == "update"
+        if is_update and wid is None:
+            wid = find_work(g, match_keys([], item.get("prior_title") or ""))
         if wid is None:
             wid = "w:" + _best_key(keys)
-            node = {"kind": "work", "title": title, "url": item.get("primary_url") or "",
+            node = {"kind": "work", "label": title, "title": title,
+                    "url": item.get("primary_url") or "",
                     "keys": [], "first": day, "last": day, "folders": []}
         else:
             node = g.nodes[wid]
+            if is_update:
+                uid = f"u:{wid[2:]}:{day}"
+                label = item.get("whats_new") or title
+                if uid not in g.nodes:
+                    touch(uid, {"kind": "update", "label": label, "day": day,
+                                "folder": folder})
+                edge("updates", uid, wid)
         node["keys"] = sorted(set(node["keys"]) | keys)
         if day > node["last"]:
             node["last"] = day
@@ -156,20 +171,16 @@ def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
                 continue
             tid = "t:" + name
             if tid not in g.nodes:
-                touch(tid, {"kind": "topic", "name": name})
+                touch(tid, {"kind": "topic", "label": name, "name": name})
             edge("about", wid, tid)
 
         for k in sorted(keys):
-            if k.startswith(("gh:", "pypi:")):
-                pid = "p:" + k.split(":", 1)[1]
+            if k.startswith(("gh:", "pypi:")) and wid != "w:" + k:
+                name = k.split(":", 1)[1]
+                pid = "p:" + name
                 if pid not in g.nodes:
-                    touch(pid, {"kind": "package", "name": k.split(":", 1)[1]})
-                if pid != wid:
-                    edge("uses", wid, pid)
-
-        if item.get("novelty") == "update":
-            prior = find_work(g, match_keys([], item.get("prior_title") or ""))
-            edge("updates", wid, prior or wid)
+                    touch(pid, {"kind": "package", "label": name, "name": name})
+                edge("uses", wid, pid)
 
     return {
         "day": day,
