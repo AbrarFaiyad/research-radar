@@ -282,8 +282,12 @@ def run_checks(cfg: Config, probes: Probes | None = None) -> list[Check]:
                 action="email-password",
             )
         )
-    if cfg.builds.enabled:
-        out += _builds_checks(cfg, p)
+    if cfg.builds.enabled or cfg.builds.repo:
+        build_rows = _builds_checks(cfg, p)
+        if not cfg.builds.enabled:  # set up first, turn builds on later: not red yet
+            for c in build_rows:
+                c.required = False
+        out += build_rows
     if cfg.podcasts.enabled:
         out.append(_podcasts_check(cfg, p))
     out.append(
@@ -349,13 +353,22 @@ def _builds_checks(cfg: Config, p: Probes) -> list[Check]:
     return out
 
 
+def _safe(fn, *args) -> bool:
+    """A probe never breaks the checklist: any error means the row is not ok."""
+    try:
+        return bool(fn(*args))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _local_checks(cfg: Config, p: Probes) -> list[Check]:
     """Setup rows for builds that run in Docker on this PC."""
-    wsl = p.wsl_installed()
-    docker_up = p.docker_up()
-    image = docker_up and p.image_present()
-    gpu = image and p.gpu_visible()
-    models = p.demo_models(cfg)
+    wsl = _safe(p.wsl_installed)
+    docker_up = _safe(p.docker_up)
+    image = docker_up and _safe(p.image_present)
+    gpu = image and _safe(p.gpu_visible)
+    models = _safe(p.demo_models, cfg)
+    token_ok = _safe(p.token_stored)
     return [
         Check(
             "WSL2 installed",
@@ -376,7 +389,11 @@ def _local_checks(cfg: Config, p: Probes) -> list[Check]:
             gpu,
             "a container sees the GPU"
             if gpu
-            else ("no GPU in containers" if image else "needs the build image first"),
+            else (
+                "no GPU in containers: update the NVIDIA driver, then restart Docker Desktop"
+                if image
+                else "needs the build image first"
+            ),
             "update the NVIDIA driver, then restart Docker Desktop",
             required=False,
         ),
@@ -398,7 +415,7 @@ def _local_checks(cfg: Config, p: Probes) -> list[Check]:
         ),
         Check(
             "Claude token stored",
-            p.token_stored(),
+            token_ok,
             "in Windows Credential Manager",
             "run claude setup-token on your PC and paste the token on the Daily builds tab",
             action="builds-key",

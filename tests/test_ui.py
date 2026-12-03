@@ -461,15 +461,32 @@ def test_local_setup_jobs_run_the_build_flags():
     assert ACTIONS["pull-demo-models"] == ["build", "--pull-models"]
 
 
+def _key_card():
+    html = _page()
+    return html.split("const KEY_CARD = {", 1)[1].split("function renderKeyCard", 1)[0]
+
+
 def test_token_card_mentions_credential_manager():
-    card = _page().split('id="build-key-card"', 1)[1].split("</div>\n  <table", 1)[0]
-    assert "Windows Credential Manager" in card
+    local = _key_card().split("actions:", 1)[0]
+    assert "Windows Credential Manager" in local
 
 
 def test_token_card_states_the_risk():
-    card = _page().split('id="build-key-card"', 1)[1].split("</div>\n  <table", 1)[0]
-    assert "same container as the token" in card
-    assert "revoke it any time in your Claude account" in card
+    local = _key_card().split("actions:", 1)[0]
+    assert "same container as the token" in local
+    assert "revoke the token any time in your Claude account" in local
+    assert local.count("revoke") == 1
+
+
+def test_actions_card_text_mentions_the_repo_secret():
+    actions = _key_card().split("actions:", 1)[1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in actions and "daily-builds repo" in actions
+
+
+def test_card_text_lives_in_one_place():
+    html = _page()
+    assert html.count("Windows Credential Manager on this PC") == 1
+    assert "renderKeyCard(d.runner)" in html
 
 
 def test_builds_list_reports_the_runner(client):

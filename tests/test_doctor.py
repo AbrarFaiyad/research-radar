@@ -141,7 +141,48 @@ def test_local_checks_go_red_and_skip_dependent_probes(cfg, tmp_path):
     by = _by_name(run_checks(cfg, probes))
     assert not any(by[n].ok for n in LOCAL_ROWS)
     assert calls == []  # no image or GPU probe while docker is down
-    assert "NVIDIA" in by["GPU visible in containers"].fix
+    assert by["GPU visible in containers"].detail == "needs the build image first"
+
+
+def test_gpu_detail_carries_the_driver_advice(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, gpu_visible=lambda: False)))
+    assert "update the NVIDIA driver" in by["GPU visible in containers"].detail
+
+
+def test_probes_that_raise_report_not_ok(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+
+    def boom(*a):
+        raise RuntimeError("keyring broke")
+
+    probes = _builds_probes(
+        tmp_path,
+        wsl_installed=boom,
+        docker_up=boom,
+        demo_models=boom,
+        token_stored=boom,
+    )
+    by = _by_name(run_checks(cfg, probes))
+    assert not any(by[n].ok for n in LOCAL_ROWS)
+    probes = _builds_probes(tmp_path, gpu_visible=boom, image_present=boom)
+    by = _by_name(run_checks(cfg, probes))
+    assert not by["Build image"].ok and not by["GPU visible in containers"].ok
+
+
+def test_build_rows_show_before_builds_are_on(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = False, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, wsl_installed=lambda: False)))
+    assert all(n in by for n in LOCAL_ROWS) and "daily-builds repo" in by
+    assert not by["WSL2 installed"].ok and not by["WSL2 installed"].required
+    assert not any(by[n].required for n in LOCAL_ROWS)
+    cfg.builds.enabled = True
+    assert _by_name(run_checks(cfg, _builds_probes(tmp_path)))["WSL2 installed"].required
+
+
+def test_no_build_rows_without_repo_when_disabled(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo = False, ""
+    assert not set(LOCAL_ROWS) & set(_by_name(run_checks(cfg, _builds_probes(tmp_path))))
 
 
 def test_actions_runner_keeps_secret_row(cfg, tmp_path):

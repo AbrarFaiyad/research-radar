@@ -328,8 +328,8 @@ textarea.mid { min-height: 380px; }
   </div>
   <div class="card" style="margin-bottom:16px" id="build-key-card">
     <h2>Claude subscription token</h2>
-    <p class="muted" style="margin-top:0" id="b-key-text">Daily builds run on your Claude subscription and count against its usage limits. The token is stored in Windows Credential Manager on this PC and is never shown again. Saving a new token replaces the old one. Build code from public repos runs in the same container as the token, so it can read it. The token gives access to your subscription until you revoke it. You can revoke it any time in your Claude account, so revoke it if anything looks wrong.</p>
-    <div class="field"><label for="b-key">Claude subscription token <div class="help" id="b-key-help">run <code>claude setup-token</code> on your PC and paste the token; it is stored only in Windows Credential Manager</div></label><input id="b-key" type="password" autocomplete="off" class="wide"></div>
+    <p class="muted" style="margin-top:0" id="b-key-text"></p>
+    <div class="field"><label for="b-key">Claude subscription token <div class="help" id="b-key-help"></div></label><input id="b-key" type="password" autocomplete="off" class="wide"></div>
     <div class="row" style="margin-top:8px"><button class="btn primary" id="b-key-save">Save token</button></div>
   </div>
   <table><thead><tr><th>Date</th><th>Package</th><th>Task</th><th>Status</th><th>Link</th></tr></thead>
@@ -602,6 +602,16 @@ $("#p-init").onclick = async () => { if (await startJob({action: "podcast-init-r
 jobDone.push(j => { if (j.action.startsWith("podcast")) { if ($("#digests").classList.contains("active")) loadDigests(); loadChecks(); } });
 
 // ---- daily builds
+const KEY_CARD = {
+  local: {text: "Daily builds run on your Claude subscription and count against its usage limits. The token is stored in Windows Credential Manager on this PC and is never shown again. Saving a new token replaces the old one. Build code from public repos runs in the same container as the token, so it can read it. You can revoke the token any time in your Claude account.",
+    help: "run <code>claude setup-token</code> on your PC and paste the token; it is stored only in Windows Credential Manager"},
+  actions: {text: "Daily builds run on your Claude subscription and count against its usage limits. The token is stored as the encrypted secret <code>CLAUDE_CODE_OAUTH_TOKEN</code> in your daily-builds repo, never on this PC, and is never shown again. Saving a new token replaces the old one. The build job can read it. You can revoke the token any time in your Claude account.",
+    help: "run <code>claude setup-token</code> on your PC and paste the token; it is stored only as the repo secret"}};
+function renderKeyCard(runner) {
+  const c = KEY_CARD[runner === "actions" ? "actions" : "local"];
+  $("#b-key-text").innerHTML = c.text; $("#b-key-help").innerHTML = c.help;
+}
+renderKeyCard("local");
 const BUILD_STATUS = {published: "published", did_not_run: "did not run", blocked: "blocked", failed: "failed", skipped: "skipped", building: "building"};
 const taskOf = b => (b.folder || "").split("_")[2] || "";
 const IDLE_BUILD = "Builds the latest digest's best package. Turn builds on in Settings first.";
@@ -612,12 +622,7 @@ const buildLinks = b => [
 async function loadBuilds() {
   const d = await api("/api/builds");
   const actions = d.runner === "actions";
-  $("#b-key-text").innerHTML = actions
-    ? `Daily builds run on your Claude subscription and count against its usage limits. The token is stored as the encrypted secret <code>CLAUDE_CODE_OAUTH_TOKEN</code> in your daily-builds repo, never on this PC, and is never shown again. Saving a new token replaces the old one. The build job can read it. It gives access to your subscription until you revoke it. You can revoke it any time in your Claude account, so revoke it if anything looks wrong.`
-    : `Daily builds run on your Claude subscription and count against its usage limits. The token is stored in Windows Credential Manager on this PC and is never shown again. Saving a new token replaces the old one. Build code from public repos runs in the same container as the token, so it can read it. The token gives access to your subscription until you revoke it. You can revoke it any time in your Claude account, so revoke it if anything looks wrong.`;
-  $("#b-key-help").innerHTML = actions
-    ? `run <code>claude setup-token</code> on your PC and paste the token; it is stored only as the repo secret`
-    : `run <code>claude setup-token</code> on your PC and paste the token; it is stored only in Windows Credential Manager`;
+  renderKeyCard(d.runner);
   $("#b-job").textContent = d.job ? `Running ${d.job.action} since ${new Date(d.job.started * 1000).toLocaleTimeString()}…` : IDLE_BUILD;
   $("#b-now").disabled = $("#b-sync").disabled = $("#b-init").disabled = $("#b-image").disabled = $("#b-models").disabled = !!d.job;
   $("#b-image").hidden = $("#b-models").hidden = actions;
