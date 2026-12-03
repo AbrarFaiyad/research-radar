@@ -372,6 +372,20 @@ def cmd_build(cfg, args) -> int:
             except ActionsError as e:
                 raise UserError(str(e)) from None
         return 0
+    if args.image or args.pull_models:
+        from .builds.local import docker, llm
+
+        with RunLock(cfg, owner="build"):
+            try:
+                if args.image:
+                    docker.build_image()
+                    print("build: image built")
+                else:
+                    llm.ensure_demo_models(cfg)
+                    print("build: demo models ready")
+            except docker.LocalError as e:
+                raise UserError(str(e)) from None
+        return 0
     if args.sync:
         with RunLock(cfg, owner="build"):
             finished = build_run.sync_builds(cfg)
@@ -727,6 +741,10 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--sync", action="store_true", help="finish builds that were still running")
     bd.add_argument(
         "--init-repo", action="store_true", help="write the workflow files into the builds repo"
+    )
+    bd.add_argument("--image", action="store_true", help="build the local Docker image")
+    bd.add_argument(
+        "--pull-models", action="store_true", help="pull and create the local demo models"
     )
     ob = sub.add_parser("onboard", help="set up the field profile from a CV (the panel's wizard)")
     ob.add_argument("step", choices=["draft", "calibrate", "refine"])

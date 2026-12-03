@@ -219,8 +219,17 @@ def test_daily_without_new_digest_skips_build_stage(cfg, monkeypatch):
     assert stage["name"] == "build" and stage["skipped"]
 
 
-def build_args(folder=None, retry=False, sync=False, init_repo=False):
-    return SimpleNamespace(folder=folder, retry=retry, sync=sync, init_repo=init_repo)
+def build_args(
+    folder=None, retry=False, sync=False, init_repo=False, image=False, pull_models=False
+):
+    return SimpleNamespace(
+        folder=folder,
+        retry=retry,
+        sync=sync,
+        init_repo=init_repo,
+        image=image,
+        pull_models=pull_models,
+    )
 
 
 def fake_build(record, seen):
@@ -333,6 +342,41 @@ def test_build_init_repo_error_exits_2(cfg, monkeypatch, capsys):
     assert RunLock(cfg).holder() is None
 
 
+def test_build_image_flag(cfg, monkeypatch, capsys):
+    from radar.builds.local import docker
+
+    calls = []
+    monkeypatch.setattr(docker, "build_image", lambda run=None: calls.append("image"))
+    assert cli.cmd_build(cfg, build_args(image=True)) == 0
+    assert calls == ["image"] and "image built" in capsys.readouterr().out
+
+
+def test_build_image_failure_is_a_user_error(cfg, monkeypatch):
+    from radar.builds.local import docker
+
+    def boom(run=None):
+        raise docker.LocalError("could not build the image")
+
+    monkeypatch.setattr(docker, "build_image", boom)
+    with pytest.raises(cli.UserError, match="could not build the image"):
+        cli.cmd_build(cfg, build_args(image=True))
+
+
+def test_build_pull_models_flag(cfg, monkeypatch, capsys):
+    from radar.builds.local import llm
+
+    calls = []
+    monkeypatch.setattr(llm, "ensure_demo_models", lambda c, http=None, run=None: calls.append(c))
+    assert cli.cmd_build(cfg, build_args(pull_models=True)) == 0
+    assert calls == [cfg] and "demo models ready" in capsys.readouterr().out
+
+
+def test_parser_has_image_and_pull_models():
+    p = cli.build_parser()
+    assert p.parse_args(["build", "--image"]).image
+    assert p.parse_args(["build", "--pull-models"]).pull_models
+
+
 def test_parser_has_sync_and_init_repo_but_not_prepare():
     args = cli.build_parser().parse_args(["build", "--sync"])
     assert args.sync and not args.init_repo
@@ -395,7 +439,8 @@ def test_job_actions():
     assert jobs.ACTIONS["build-retry"] == ["build", "--retry"]
     assert jobs.ACTIONS["build-sync"] == ["build", "--sync"]
     assert jobs.ACTIONS["build-init-repo"] == ["build", "--init-repo"]
-    assert "build-image" not in jobs.ACTIONS
+    assert jobs.ACTIONS["build-image"] == ["build", "--image"]
+    assert jobs.ACTIONS["pull-demo-models"] == ["build", "--pull-models"]
 
 
 def test_separate_time_format(tmp_path):

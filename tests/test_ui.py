@@ -428,11 +428,60 @@ def test_local_work_folder_endpoints_are_gone(client):
     assert client.get("/api/builds/2026-11-19/file/plot.png").status_code == 404
 
 
-def test_page_has_no_dead_build_image_action_and_shows_run_link(client):
+def test_page_has_setup_actions_and_shows_run_link(client):
     html = client.get("/").text
-    assert "build-image" not in html and "work folder" not in html
+    assert "work folder" not in html
     for needle in ("Set up repo", ">Sync<", "run_url", "build-init-repo", "build-sync"):
         assert needle in html
+
+
+def _page():
+    from radar.ui import app as ui_app
+
+    return (Path(ui_app.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+
+def test_fix_labels_present():
+    html = _page()
+    assert '"build-image": "Build image"' in html
+    assert '"pull-demo-models": "Pull models"' in html
+
+
+@pytest.mark.parametrize("action", ["build-image", "pull-demo-models"])
+def test_jobs_exist(client, action):
+    r = client.post("/api/jobs", json={"action": action}, headers=H)
+    assert r.status_code == 200
+    assert client.runner.started[-1][0] == action
+
+
+def test_local_setup_jobs_run_the_build_flags():
+    from radar.ui.jobs import ACTIONS
+
+    assert ACTIONS["build-image"] == ["build", "--image"]
+    assert ACTIONS["pull-demo-models"] == ["build", "--pull-models"]
+
+
+def test_token_card_mentions_credential_manager():
+    card = _page().split('id="build-key-card"', 1)[1].split("</div>\n  <table", 1)[0]
+    assert "Windows Credential Manager" in card
+
+
+def test_token_card_states_the_risk():
+    card = _page().split('id="build-key-card"', 1)[1].split("</div>\n  <table", 1)[0]
+    assert "same container as the token" in card
+    assert "revoke it any time in your Claude account" in card
+
+
+def test_builds_list_reports_the_runner(client):
+    assert client.get("/api/builds").json()["runner"] == "local"
+    _set_runner(client, "actions")
+    assert client.get("/api/builds").json()["runner"] == "actions"
+
+
+def test_phase_line_rendered():
+    html = _page()
+    assert 'id="b-phase"' in html
+    assert '"builds: phase "' in html
 
 
 def test_builds_key_rejects_a_short_token_with_the_new_wording(client):

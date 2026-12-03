@@ -33,7 +33,14 @@ from .jobs import ACTIONS, JobBusy, JobRunner
 
 _DIGEST_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}(-\d+)?$")
 _PROFILE_MAX = 50_000
-_BUILD_ACTIONS = ("build", "build-retry", "build-sync", "build-init-repo")
+_BUILD_ACTIONS = (
+    "build",
+    "build-retry",
+    "build-sync",
+    "build-init-repo",
+    "build-image",
+    "pull-demo-models",
+)
 _KEY_MIN = 20
 _GITHUB = "https://github.com/"
 
@@ -461,7 +468,7 @@ def create_app(
                 out.append({**rec, **build_links(rec)})
         job = runner.current
         running = job.summary() if job and job.running and job.action in _BUILD_ACTIONS else None
-        return {"builds": out, "job": running}
+        return {"builds": out, "job": running, "runner": fresh().builds.runner}
 
     @app.post("/api/builds/key")
     def builds_key(payload: dict = Body(...)) -> dict:

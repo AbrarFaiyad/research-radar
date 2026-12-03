@@ -83,6 +83,12 @@ def _builds_probes(tmp_path, **kw):
         "gh_scopes": lambda: {"repo", "workflow"},
         "workflow_installed": lambda repo: True,
         "secret_names": lambda repo: {"CLAUDE_CODE_OAUTH_TOKEN"},
+        "wsl_installed": lambda: True,
+        "docker_up": lambda: True,
+        "image_present": lambda: True,
+        "gpu_visible": lambda: True,
+        "demo_models": lambda cfg: True,
+        "token_stored": lambda: True,
     }
     base.update(kw)
     return _probes(tmp_path, **base)
@@ -93,11 +99,77 @@ def test_builds_checks_absent_when_disabled(cfg, tmp_path):
     assert "daily-builds repo" not in checks
 
 
-def test_no_docker_checks_remain(cfg, tmp_path):
-    cfg.builds.enabled, cfg.builds.repo = True, "someone/daily-builds"
-    checks = _by_name(run_checks(cfg, _builds_probes(tmp_path)))
-    for name in ("WSL2", "Docker", "build image"):
-        assert name not in checks
+LOCAL_ROWS = [
+    "WSL2 installed",
+    "Docker Desktop running",
+    "GPU visible in containers",
+    "Build image",
+    "Demo models",
+    "Claude token stored",
+]
+
+
+def test_local_checks_rows(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    checks = run_checks(cfg, _builds_probes(tmp_path))
+    names = [c.name for c in checks]
+    start = names.index("workflow installed") + 1
+    assert names[start : start + len(LOCAL_ROWS)] == LOCAL_ROWS
+    assert "Claude subscription token secret" not in names
+    by = _by_name(checks)
+    assert all(by[n].ok for n in LOCAL_ROWS)
+    assert by["Build image"].action == "build-image"
+    assert by["Demo models"].action == "pull-demo-models"
+    assert by["Claude token stored"].action == "builds-key"
+    assert by["WSL2 installed"].action == "https://learn.microsoft.com/windows/wsl/install"
+    assert by["Docker Desktop running"].action == "https://www.docker.com/products/docker-desktop/"
+    assert by["GPU visible in containers"].action == ""
+
+
+def test_local_checks_go_red_and_skip_dependent_probes(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    calls = []
+    probes = _builds_probes(
+        tmp_path,
+        wsl_installed=lambda: False,
+        docker_up=lambda: False,
+        image_present=lambda: calls.append("image") or True,
+        gpu_visible=lambda: calls.append("gpu") or True,
+        demo_models=lambda c: False,
+        token_stored=lambda: False,
+    )
+    by = _by_name(run_checks(cfg, probes))
+    assert not any(by[n].ok for n in LOCAL_ROWS)
+    assert calls == []  # no image or GPU probe while docker is down
+    assert "NVIDIA" in by["GPU visible in containers"].fix
+
+
+def test_actions_runner_keeps_secret_row(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "actions"
+    names = [c.name for c in run_checks(cfg, _builds_probes(tmp_path))]
+    assert "Claude subscription token secret" in names
+    assert not set(LOCAL_ROWS) & set(names)
+
+
+def test_wsl_probe_uses_argv_and_allowlisted_env(monkeypatch):
+    from types import SimpleNamespace
+
+    from radar import doctor
+
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(doctor.os, "name", "nt")
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    assert doctor._wsl_installed() is True
+    assert seen["argv"] == ["wsl.exe", "--status"] and seen["timeout"] > 0
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in seen["env"]
+    monkeypatch.setattr(doctor.os, "name", "posix")
+    assert doctor._wsl_installed() is False
 
 
 def test_repo_check_has_action_and_goes_green(cfg, tmp_path):
@@ -118,6 +190,7 @@ def test_repo_check_needs_repo_set(cfg, tmp_path):
 
 def _on(cfg):
     cfg.builds.enabled, cfg.builds.repo = True, "someone/daily-builds"
+    cfg.builds.runner = "actions"
 
 
 def test_builds_checks_all_green(cfg, tmp_path):

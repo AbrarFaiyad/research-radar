@@ -37,6 +37,8 @@ ACTIONS: dict[str, list[str]] = {
     "build-retry": ["build", "--retry"],
     "build-sync": ["build", "--sync"],
     "build-init-repo": ["build", "--init-repo"],
+    "build-image": ["build", "--image"],
+    "pull-demo-models": ["build", "--pull-models"],
 }
 
 

@@ -243,8 +243,8 @@ You never need the command line after installing; every command here is a button
 | `radar podcast --init-repo` | Create the public podcasts repo and its README if missing | Digests, Set up podcasts repo |
 | `radar email [folder] [--test]` | Email a digest, or a short test message | Digests and Setup |
 | `radar daily` | Scan, digest, build (when enabled), and email as isolated stages, with a run record | Dashboard, Full daily run |
-| `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once | Daily builds, Build now, Retry, Sync, Set up repo |
-| `radar builds-key` | Store the Claude subscription token as the `CLAUDE_CODE_OAUTH_TOKEN` secret of the daily-builds repo (hidden prompt). Create the token with `claude setup-token` | Setup, Claude subscription token (daily builds) |
+| `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once. `--image` builds the local Docker image. `--pull-models` pulls the local demo models | Daily builds, Build now, Retry, Sync, Set up repo, Build image, Pull models |
+| `radar builds-key` | Store the Claude subscription token (hidden prompt): as the `CLAUDE_CODE_OAUTH_TOKEN` secret of the daily-builds repo with the actions runner. The panel stores it in Windows Credential Manager with the local runner. Create the token with `claude setup-token` | Setup, Claude subscription token (daily builds) |
 | `radar queue [mark <url> sent]` | Export the connection queue or mark a person | Connection queue |
 | `radar status` | Database counts, queue size, latest digest, last run | Dashboard |
 | `radar demo` | Classify synthetic posts into `data/demo/` with the local model | Setup, Offline demo |
@@ -333,7 +333,7 @@ A day that was skipped or failed can be published again with **Publish podcast**
 
 Reading about a package is not the same as using it. Once a day, Research Radar picks one open-source item from the digest. Claude then builds a very small, complete demo notebook with it. The build uses your Claude subscription in three passes: Sonnet plans, Haiku implements, and Sonnet reviews. Each pass uses the latest model of its family. The notebook is a learning kit that shows what the package is for and how to go from a blank folder to a result.
 
-The build runs on GitHub Actions, not on your PC. Nothing is installed locally. Builds are published to one public GitHub repo. The feature is off by default.
+By default the build runs in a Docker container on your PC. It can instead run on GitHub Actions, which installs nothing locally. The sections below describe the GitHub Actions flow unless they say local. Builds are published to one public GitHub repo. The feature is off by default.
 
 ### What a build contains
 
@@ -380,7 +380,21 @@ No personal information may leave your computer through a build. The rules are:
 
 The scan has limits. It cannot detect data deliberately hidden in image pixels. The real protection is that the runner never holds anything personal. A person does not review a build before it is published.
 
-### Set up daily builds
+### Set up daily builds (local runner)
+
+`runner = "local"` is the default under `[builds]`. The build runs in a Docker container on this PC, and the demo's LLM calls go to Ollama on this PC. Claude runs inside the container with your subscription token. Build code from public repos shares that container with the token. You can revoke the token any time in your Claude account.
+
+1. Install WSL2. In an admin terminal run `wsl --install`, then reboot.
+2. Install Docker Desktop and start it.
+3. In the panel, open the Daily builds tab. Press **Build image**, then **Pull models**. Both can take a while.
+4. Run `claude setup-token` on your PC and paste the token into Claude subscription token on the same tab, then press **Save token**. It is stored in Windows Credential Manager. Press **Set up repo** to write the publish workflow into your daily-builds repo (create the repo and fill in Settings first, as in steps 1 to 3 below).
+5. In Settings, turn Daily builds on.
+
+The Setup tab checklist shows WSL2, Docker Desktop, the GPU, the image, the demo models, and the token, each with a fix button. While a build runs, the Daily builds tab shows its phase: plan, implement, review, final run, or publish.
+
+### Set up daily builds (GitHub Actions runner)
+
+Set `runner = "actions"` under `[builds]` to build on GitHub instead. The steps are:
 
 1. Create a public GitHub repo with `main` as its default branch, for example `daily-builds`.
 2. Sign in with the GitHub CLI and add the `workflow` scope: `gh auth refresh -s workflow`.

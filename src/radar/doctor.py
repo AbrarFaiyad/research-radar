@@ -47,6 +47,72 @@ class Probes:
     workflow_installed: Callable[[str], bool] = lambda repo: _workflow_installed(repo)
     secret_names: Callable[[str], set[str] | None] = lambda repo: _secret_names(repo)
     playwright_dir: Path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
+    # Local sandbox builds (runner = "local").
+    wsl_installed: Callable[[], bool] = lambda: _wsl_installed()
+    docker_up: Callable[[], bool] = lambda: _docker_up()
+    image_present: Callable[[], bool] = lambda: _image_present()
+    gpu_visible: Callable[[], bool] = lambda: _gpu_visible()
+    demo_models: Callable[[Config], bool] = lambda cfg: _demo_models(cfg)
+    token_stored: Callable[[], bool] = lambda: _token_stored()
+
+
+WSL_TIMEOUT_S = 15
+WSL_ENV_ALLOW = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+
+
+def _wsl_installed() -> bool:
+    """`wsl.exe --status` exits 0 once WSL2 is installed. Not applicable off Windows."""
+    if os.name != "nt":
+        return False
+    env = {k: v for k, v in os.environ.items() if k.upper() in WSL_ENV_ALLOW}
+    try:
+        proc = subprocess.run(  # noqa: S603 - argv list, no shell
+            ["wsl.exe", "--status"],
+            env=env,
+            capture_output=True,
+            timeout=WSL_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def _docker_up() -> bool:
+    from .builds.local import docker
+
+    return docker.available()
+
+
+def _image_present() -> bool:
+    from .builds.local import docker
+
+    return docker.image_present()
+
+
+def _gpu_visible() -> bool:
+    from .builds.local import docker
+
+    return docker.gpu_visible()
+
+
+def _demo_models(cfg: Config) -> bool:
+    from .builds.local import llm
+    from .builds.local.docker import LocalError
+
+    try:
+        return all(llm.model_present(cfg, name) for name in (llm.DEMO, llm.DEMO_SMALL))
+    except LocalError:
+        return False
+
+
+def _token_stored() -> bool:
+    from .builds import token
+
+    try:
+        return bool(token.get_token())
+    except Exception:  # noqa: BLE001 - a keyring failure means "not stored"
+        return False
 
 
 def _keyring_password(user: str) -> str | None:
@@ -268,6 +334,8 @@ def _builds_checks(cfg: Config, p: Probes) -> list[Check]:
             action="build-init-repo",
         )
     )
+    if cfg.builds.runner == "local":
+        return out + _local_checks(cfg, p)
     names = p.secret_names(repo) if repo else None
     out.append(
         Check(
@@ -279,6 +347,63 @@ def _builds_checks(cfg: Config, p: Probes) -> list[Check]:
         )
     )
     return out
+
+
+def _local_checks(cfg: Config, p: Probes) -> list[Check]:
+    """Setup rows for builds that run in Docker on this PC."""
+    wsl = p.wsl_installed()
+    docker_up = p.docker_up()
+    image = docker_up and p.image_present()
+    gpu = image and p.gpu_visible()
+    models = p.demo_models(cfg)
+    return [
+        Check(
+            "WSL2 installed",
+            wsl,
+            "wsl --status succeeded" if wsl else "WSL2 not found",
+            "install WSL2 in an admin terminal (wsl --install), then reboot",
+            action="https://learn.microsoft.com/windows/wsl/install",
+        ),
+        Check(
+            "Docker Desktop running",
+            docker_up,
+            "docker answers" if docker_up else "docker does not answer",
+            "install Docker Desktop and start it",
+            action="https://www.docker.com/products/docker-desktop/",
+        ),
+        Check(
+            "GPU visible in containers",
+            gpu,
+            "a container sees the GPU"
+            if gpu
+            else ("no GPU in containers" if image else "needs the build image first"),
+            "update the NVIDIA driver, then restart Docker Desktop",
+            required=False,
+        ),
+        Check(
+            "Build image",
+            image,
+            "image built" if image else "image not built",
+            "press Build image in the panel (radar build --image)",
+            action="build-image",
+        ),
+        Check(
+            "Demo models",
+            models,
+            f"{cfg.builds.demo_model} and {cfg.builds.demo_model_small} ready"
+            if models
+            else "demo models not pulled",
+            "press Pull models in the panel (radar build --pull-models)",
+            action="pull-demo-models",
+        ),
+        Check(
+            "Claude token stored",
+            p.token_stored(),
+            "in Windows Credential Manager",
+            "run claude setup-token on your PC and paste the token on the Daily builds tab",
+            action="builds-key",
+        ),
+    ]
 
 
 def _podcasts_check(cfg: Config, p: Probes) -> Check:
