@@ -29,6 +29,12 @@ def make_kit(root, body="print('hello')\n"):
     return root
 
 
+def good_kit(pcfg, tmp_path, body="print('hello')\n"):
+    kit = publish.prepare_kit(pcfg, make_kit(tmp_path / "s", body))
+    assert kit is not None
+    return kit
+
+
 def done(code=0, out=b"", err=b""):
     return subprocess.CompletedProcess([], code, stdout=out, stderr=err)
 
@@ -115,7 +121,7 @@ def test_leak_free_blocks_unreadable_or_odd_kit(pcfg, tmp_path):
 
 def test_push_incoming_branch_and_identity(pcfg, tmp_path):
     git = FakeGit()
-    publish.push_incoming(pcfg, FOLDER, make_kit(tmp_path / "s"), git=git)
+    publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git)
     flat = [" ".join(a for a in args if not a.startswith(("-c",))) for args, _ in git.calls]
     assert any(f"checkout --quiet --orphan incoming/{FOLDER}" in f for f in flat)
     pushes = [args for args, _ in git.calls if "push" in args]
@@ -135,11 +141,55 @@ def test_push_incoming_branch_and_identity(pcfg, tmp_path):
     assert not any("main" in a[-1] for a, _ in git.calls if "push" in a)
 
 
-def test_push_incoming_refuses_existing_branch(pcfg, tmp_path):
+def runs_gh(*statuses):
+    runs = [{"databaseId": i, "status": st} for i, st in enumerate(statuses, 1)]
+
+    def gh(args, *, input=None, timeout=60):
+        assert args[:2] == ["run", "list"]
+        assert args[args.index("--workflow") + 1] == "incoming.yml"
+        assert args[args.index("--branch") + 1] == f"incoming/{FOLDER}"
+        return done_s(runs)
+
+    return gh
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "waiting"])
+def test_push_incoming_refuses_branch_with_active_run(pcfg, tmp_path, status):
     git = FakeGit(remote_has=True)
     with pytest.raises(ActionsError, match="an incoming branch for this build already exists"):
-        publish.push_incoming(pcfg, FOLDER, make_kit(tmp_path / "s"), git=git)
+        publish.push_incoming(
+            pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git, gh=runs_gh("completed", status)
+        )
     assert "push" not in git.verbs()
+
+
+def test_push_incoming_refuses_when_runs_unreadable(pcfg, tmp_path):
+    git = FakeGit(remote_has=True)
+
+    def gh(args, *, input=None, timeout=60):
+        return subprocess.CompletedProcess([], 1, stdout="", stderr="x")
+
+    with pytest.raises(ActionsError, match="already exists"):
+        publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git, gh=gh)
+    assert "push" not in git.verbs()
+
+
+def test_push_incoming_deletes_stale_branch_and_continues(pcfg, tmp_path):
+    git = FakeGit(remote_has=True)
+    publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git, gh=runs_gh("completed"))
+    pushes = [a[a.index("push") :] for a, _ in git.calls if "push" in a]
+    assert pushes == [
+        ["push", "--quiet", "origin", "--delete", f"refs/heads/incoming/{FOLDER}"],
+        ["push", "--quiet", "origin", f"HEAD:refs/heads/incoming/{FOLDER}"],
+    ]
+    assert not any("--force" in a for a, _ in git.calls)
+    assert git.verbs().index("push") < git.verbs().index("checkout")
+
+
+def test_push_incoming_deletes_stale_branch_with_no_runs(pcfg, tmp_path):
+    git = FakeGit(remote_has=True)
+    publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git, gh=runs_gh())
+    assert git.verbs().count("push") == 2
 
 
 @pytest.mark.parametrize(
@@ -148,14 +198,14 @@ def test_push_incoming_refuses_existing_branch(pcfg, tmp_path):
 def test_push_incoming_validates_folder_before_git(pcfg, tmp_path, bad):
     git = FakeGit()
     with pytest.raises(ActionsError):
-        publish.push_incoming(pcfg, bad, make_kit(tmp_path / "s"), git=git)
+        publish.push_incoming(pcfg, bad, good_kit(pcfg, tmp_path), git=git)
     assert git.calls == []
 
 
 @pytest.mark.parametrize("verb", ["init", "ls-remote", "checkout", "add", "commit", "push"])
 def test_push_incoming_errors_are_fixed_phrases(pcfg, tmp_path, verb):
     leaked = b"fatal: C:/Users/secret/path sk-ant-oat01-zzz"
-    kit = make_kit(tmp_path / "s")
+    kit = good_kit(pcfg, tmp_path)
 
     class Failing(FakeGit):
         def __call__(self, args, cwd, env):
@@ -176,7 +226,7 @@ def test_push_incoming_git_oserror_is_fixed_phrase(pcfg, tmp_path):
         raise OSError("C:/Users/secret/git.exe missing")
 
     with pytest.raises(ActionsError) as exc:
-        publish.push_incoming(pcfg, FOLDER, make_kit(tmp_path / "s"), git=boom)
+        publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=boom)
     assert "secret" not in str(exc.value)
 
 
@@ -184,7 +234,7 @@ def test_push_incoming_needs_owner_identity(pcfg, tmp_path):
     pcfg.builds.git_email = "me@example.com"
     git = FakeGit()
     with pytest.raises(ActionsError, match="noreply"):
-        publish.push_incoming(pcfg, FOLDER, make_kit(tmp_path / "s"), git=git)
+        publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git)
     assert git.calls == []
 
 
@@ -200,7 +250,7 @@ def test_push_incoming_end_to_end_against_bare_origin(pcfg, tmp_path):
 
     origin = tmp_path / "origin.git"
     sh("init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
-    kit = make_kit(tmp_path / "s")
+    kit = good_kit(pcfg, tmp_path)
     publish.push_incoming(pcfg, FOLDER, kit, remote_url=origin.as_posix())
     branch = f"incoming/{FOLDER}"
     names = sh("ls-tree", "-r", "--name-only", branch, cwd=origin).split()
@@ -208,7 +258,83 @@ def test_push_incoming_end_to_end_against_bare_origin(pcfg, tmp_path):
     assert sh("log", "-1", "--format=%an <%ae>", branch, cwd=origin).strip() == f"{NAME} <{EMAIL}>"
     assert sh("branch", "--list", cwd=origin).split() == [branch]  # main untouched
     with pytest.raises(ActionsError, match="already exists"):
-        publish.push_incoming(pcfg, FOLDER, kit, remote_url=origin.as_posix())
+        publish.push_incoming(
+            pcfg, FOLDER, kit, remote_url=origin.as_posix(), gh=runs_gh("in_progress")
+        )
+    # a stale branch with no active run is replaced
+    publish.push_incoming(pcfg, FOLDER, kit, remote_url=origin.as_posix(), gh=runs_gh("completed"))
+    assert sh("branch", "--list", cwd=origin).split() == [branch]
+
+
+def nb_with(outputs):
+    cell = {"cell_type": "code", "metadata": {}, "source": ["1"], "outputs": outputs}
+    return json.dumps({"cells": [cell], "metadata": {}, "nbformat": 4, "nbformat_minor": 5})
+
+
+def test_html_output_with_path_never_reaches_the_push(pcfg, tmp_path):
+    leaky = [
+        {
+            "output_type": "display_data",
+            "metadata": {},
+            "data": {"text/html": ["C:/Users/someone/secret sk-ant-oat01-abcdef"]},
+        }
+    ]
+    kit = publish.prepare_kit(pcfg, make_kit(tmp_path / "s", ""))
+    assert kit is not None
+    (tmp_path / "s" / "work" / "demo.ipynb").write_text(nb_with(leaky), encoding="utf-8")
+    kit = publish.prepare_kit(pcfg, tmp_path / "s")
+    assert kit is not None  # the stripped output is not published, so it is not a leak
+    blob = b"".join(kit.files.values())
+    assert b"someone" not in blob and b"sk-ant" not in blob and b"text/html" not in blob
+    assert b"build-banner" not in blob and b"did not finish" not in blob
+
+
+def test_scanned_bytes_are_the_pushed_bytes(pcfg, tmp_path):
+    kit = good_kit(pcfg, tmp_path)
+    scratch = tmp_path / "s"
+    assert kit.files["work/demo.py"] == (scratch / "work" / "demo.py").read_bytes()
+    (scratch / "work" / "demo.py").write_text("p = 'C:/Users/someone/x'\n", encoding="utf-8")
+    pushed = {}
+
+    class Capture(FakeGit):
+        def __call__(self, args, cwd, env):
+            if args[-2:] == ["--", "incoming"]:
+                pushed["demo"] = (cwd / "incoming" / "work" / "demo.py").read_bytes()
+            return super().__call__(args, cwd, env)
+
+    publish.push_incoming(pcfg, FOLDER, kit, git=Capture())
+    assert pushed["demo"] == kit.files["work/demo.py"]  # the snapshot, not the changed file
+    assert b"someone" not in pushed["demo"]
+
+
+def png_with_text(text):
+    import struct
+    import zlib
+
+    def chunk(kind, body):
+        return (
+            struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+        )
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x00\x00\x00")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"tEXt", b"Comment\x00" + text)
+        + chunk(b"IDAT", idat)
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_png_text_chunk_is_pushed_cleaned(pcfg, tmp_path):
+    raw = png_with_text(b"C:/Users/someone/secret")
+    make_kit(tmp_path / "s")
+    (tmp_path / "s" / "work" / "plot.png").write_bytes(raw)
+    kit = publish.prepare_kit(pcfg, tmp_path / "s")
+    assert kit is not None
+    data = kit.files["work/plot.png"]
+    assert b"tEXt" not in data and b"someone" not in data and data.startswith(b"\x89PNG")
 
 
 # ---------- wait_publish ----------

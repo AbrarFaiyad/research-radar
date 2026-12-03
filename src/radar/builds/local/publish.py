@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,6 +35,7 @@ KIT_DIR = "incoming"
 PUBLISH_LIMIT_S = 20 * 60
 APPEAR_ATTEMPTS = 20
 APPEAR_WAIT_S = 6
+STATUS_MAX = 4096
 STATUSES = ("published", "did_not_run", "blocked", "failed")
 
 _publisher_module: Any = None
@@ -63,64 +65,101 @@ def _publisher() -> Any:
     return _publisher_module
 
 
-def leak_free(cfg: Config, scratch: Path) -> bool:
-    """True only when publish_build.py would accept the kit and the scan finds nothing.
+@dataclass(frozen=True)
+class Kit:
+    """The cleaned, scanned bytes of a build, keyed by path under incoming/ (work/..., status.json).
+
+    These exact bytes were scanned and are the ones pushed: nothing is read again from disk.
+    """
+
+    files: dict[str, bytes]
+
+
+def prepare_kit(cfg: Config, scratch: Path) -> Kit | None:
+    """Read, clean (as publish_build.py does) and scan the kit once; None on any finding.
 
     Every finding blocks, high-entropy ones included, as in the workflow. Anything that cannot
-    be checked counts as a leak.
+    be checked counts as a leak. The did-not-run banner is left to publish_build.py, which adds
+    it from status.json, so the cleaning pass runs as if the notebook had run.
     """
     try:
         pb = _publisher()
         scratch = Path(scratch)
         _ran, blocked, _why = pb.read_status(scratch)
         if blocked:
-            return False
+            return None
         markers = scan.personal_markers(cfg)
         status = scratch / "status.json"
-        if status.is_file() and scan.scan_bytes("status.json", status.read_bytes(), markers):
-            return False
+        if status.is_symlink() or not status.is_file() or status.stat().st_size > STATUS_MAX:
+            return None
+        status_bytes = status.read_bytes()
+        if scan.scan_bytes("status.json", status_bytes, markers):
+            return None
         files = pb.walk_artifact(scratch / "work")
+        if not files:
+            return None
+        out: dict[str, bytes] = {}
         with tempfile.TemporaryDirectory(prefix="radar-scan-") as tmp:
             stage_dir = Path(tmp) / "stage"
             stage_dir.mkdir()
-            real = pb.stage(files, _ran, stage_dir)
+            real = pb.stage(files, True, stage_dir)
             if any(len(data) > pb.MAX_FILE_MB * scan.MB for data in real.values()):
-                return False
-            findings = scan.scan_tree(stage_dir, markers, pb.MAX_FILE_MB, pb.MAX_FOLDER_MB)
+                return None
+            if scan.scan_tree(stage_dir, markers, pb.MAX_FILE_MB, pb.MAX_FOLDER_MB):
+                return None
+            for rel, _ in files:
+                out[f"work/{rel}"] = real[rel] if rel in real else (stage_dir / rel).read_bytes()
+        out["status.json"] = status_bytes
     except Exception:  # noqa: BLE001 - unsure means blocked
-        return False
-    return not findings
+        return None
+    return Kit(out)
 
 
-def _kit_files(scratch: Path) -> list[Path]:
-    """Relative paths of the regular, visible files of the kit; anything odd refuses it."""
-    pb = _publisher()
-    files = [Path("work") / rel for rel, _ in pb.walk_artifact(scratch / "work")]
-    status = scratch / "status.json"
-    if status.is_file() and not status.is_symlink():
-        files.append(Path("status.json"))
-    return files
+def leak_free(cfg: Config, scratch: Path) -> bool:
+    return prepare_kit(cfg, scratch) is not None
+
+
+def _branch_active(cfg: Config, folder: str, gh: actions.GhFn) -> bool:
+    """True when an incoming.yml run on this branch is queued or running, or cannot be told."""
+    args = [
+        "run",
+        "list",
+        "-R",
+        cfg.builds.repo,
+        "--workflow",
+        WORKFLOW,
+        "--branch",
+        f"{BRANCH_PREFIX}{folder}",
+        "--json",
+        "databaseId,status",
+        "--limit",
+        "20",
+    ]
+    data = actions._json(gh, args)
+    if not isinstance(data, list):
+        return True
+    return any(not isinstance(x, dict) or x.get("status") != "completed" for x in data)
 
 
 def push_incoming(
     cfg: Config,
     folder: str,
-    scratch: Path,
+    kit: Kit,
     git: repo_init.GitFn = repo_init.run_git,
     remote_url: str | None = None,
+    gh: actions.GhFn | None = None,
 ) -> None:
-    """Push the kit to a new orphan branch incoming/<folder>; nothing else is ever pushed."""
+    """Push the kit to a new orphan branch incoming/<folder>; nothing else is ever pushed.
+
+    A leftover branch with no active run (a queued run dropped by the concurrency group) is
+    deleted first; one with an active run is left alone and refused.
+    """
     if not FOLDER_RE.fullmatch(folder):
         raise ActionsError("invalid build folder name")
     repo_init._check_identity(cfg)
     branch = f"{BRANCH_PREFIX}{folder}"
     url = remote_url or f"https://github.com/{cfg.builds.repo}.git"
-    scratch = Path(scratch)
-    try:
-        files = _kit_files(scratch)
-    except Exception:  # noqa: BLE001 - fixed phrase only
-        raise ActionsError("could not read the build files") from None
-    if not any(p.parts[0] == "work" for p in files):
+    if not any(name.startswith("work/") for name in kit.files):
         raise ActionsError("the build has no files")
 
     with tempfile.TemporaryDirectory(prefix="radar-git-") as td:
@@ -152,16 +191,21 @@ def push_incoming(
         if probe is None or probe.returncode not in (0, 2):
             raise ActionsError("could not check the incoming branch")
         if probe.returncode == 0:
-            raise ActionsError("an incoming branch for this build already exists")
+            if _branch_active(cfg, folder, gh or actions._real_gh()):
+                raise ActionsError("an incoming branch for this build already exists")
+            g(
+                ["push", "--quiet", "origin", "--delete", f"refs/heads/{branch}"],
+                fail="could not remove the stale incoming branch",
+            )
 
         g(["checkout", "--quiet", "--orphan", branch], fail="could not prepare the push")
         allowed: set[str] = set()
         try:
-            for rel in files:
-                dest = clone / KIT_DIR / rel
+            for name, data in kit.files.items():
+                dest = clone / KIT_DIR / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(scratch / rel, dest)
-                allowed.add(f"{KIT_DIR}/{rel.as_posix()}")
+                dest.write_bytes(data)
+                allowed.add(f"{KIT_DIR}/{name}")
         except OSError:
             raise ActionsError("could not stage the build files") from None
         g(["add", "--", KIT_DIR], fail="could not stage the build files")

@@ -798,3 +798,12 @@ def test_incoming_workflow_keeps_publish_step_names_and_pins():
     assert uses and all(SHA_RE.match(u.split(" ")[0]) for u in uses)
     pinned = {s["uses"] for s in _steps(_wf()) if "uses" in s}
     assert set(uses) <= pinned
+
+
+def test_incoming_workflow_fetches_triggering_commit_strictly():
+    steps = _incoming()["jobs"]["publish"]["steps"]
+    dl = next(s for s in steps if s.get("name") == "Download artifact")
+    assert dl["shell"] == "bash"
+    assert dl["run"].startswith("set -euo pipefail")
+    assert 'origin "$GITHUB_SHA"' in dl["run"] and 'git archive "$GITHUB_SHA" incoming' in dl["run"]
+    assert "refs/heads" not in dl["run"] and "FETCH_HEAD" not in dl["run"]
