@@ -62,6 +62,7 @@ LEAK_BLOCKED = "leak scan blocked the build"
 LOCAL_FAILED = "local build failed"
 INTERRUPTED = "build was interrupted"
 DEMO_MODELS = {"llm": llm_module.DEMO, "gpu+llm": llm_module.DEMO_SMALL}
+LOCAL_MARGIN_MIN = 10  # setup, container stop, leak scan and push around the timed parts
 
 
 @dataclass
@@ -75,6 +76,12 @@ class BuildRecord:
     seconds: float = 0
     run_id: int | None = None
     runner: str = "actions"  # local | actions
+    started: str = ""  # UTC ISO time a local build started; only on its `building` record
+
+
+def local_limit_min(cfg) -> float:
+    """The longest a local build can take, publish wait included."""
+    return cfg.builds.time_limit_min + publish_module.PUBLISH_LIMIT_S / 60 + LOCAL_MARGIN_MIN
 
 
 class LocalSteps:
@@ -175,6 +182,8 @@ def _write_record(record: BuildRecord, digest_folder: Path | None, records_dir: 
     data = asdict(record)
     if record.status == "published":
         data.pop("reason")
+    if not record.started:
+        data.pop("started")
     text = json.dumps(data, indent=2)
     records_dir.mkdir(parents=True, exist_ok=True)
     paths = [records_dir / f"{record.day}.json"]
@@ -289,6 +298,9 @@ def _build_on_pc(
                     status, reason = "failed", str(exc)
                 else:
                     run_id, status, reason = local.wait_publish(cfg, folder, since)
+                    if (status, reason) == ("failed", publish_module.TIMED_OUT) and run_id:
+                        # the incoming run may still publish: sync_builds finishes it later
+                        status, reason = "building", ""
         elif status not in ("failed", "blocked"):
             status, reason = "failed", LOCAL_FAILED
     except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
@@ -299,19 +311,41 @@ def _build_on_pc(
     return status, reason, run_id
 
 
-def _close_interrupted(cfg, day: str, local, log: Callable) -> None:
-    """Mark local builds of earlier days still `building` as interrupted and clean up after them.
+def _overdue(cfg, rec: BuildRecord, day: str) -> bool:
+    """True when a local build started longer ago than any local build can take.
 
-    A local build lives inside this process, so one still `building` on a later day was cut
-    off by a crash, a reboot or the end of the daily run.
+    A record without a readable start time counts as overdue from the next day on.
+    """
+    try:
+        started = dt.datetime.fromisoformat(rec.started)
+        if started.tzinfo is None:
+            raise ValueError("naive time")
+    except (TypeError, ValueError):
+        return rec.day < day
+    age = dt.datetime.now(dt.UTC) - started
+    return age > dt.timedelta(minutes=local_limit_min(cfg))
+
+
+def _close_interrupted(cfg, day: str, local, log: Callable) -> None:
+    """Mark overdue local builds still `building` as interrupted and clean up after them.
+
+    A local build lives inside the process that started it, so one still `building` after the
+    longest a build can take was cut off by a crash, a reboot or the end of the daily run.
+    One with a run id is waiting for its incoming run: sync_builds finishes it.
     """
     found = False
     for path in sorted((cfg.builds_dir / "records").glob("*.json")):
         rec = read_record(cfg, path.stem)
-        if rec is None or rec.status != "building" or rec.runner != "local" or path.stem >= day:
+        if (
+            rec is None
+            or rec.status != "building"
+            or rec.runner != "local"
+            or rec.run_id is not None
+            or not _overdue(cfg, rec, day)
+        ):
             continue
         found = True
-        final = replace(rec, status="failed", reason=INTERRUPTED)
+        final = replace(rec, status="failed", reason=INTERRUPTED, started="")
         folders = _digest_folders(cfg, rec)
         _save(cfg, final, folders[0] if folders else None, log)
         for extra in folders[1:]:
@@ -405,7 +439,14 @@ def run_build(
         # Written now, so a crash while building is found and closed by the next local run.
         _save(
             cfg,
-            BuildRecord(day, "building", cand.package, folder, runner="local"),
+            BuildRecord(
+                day,
+                "building",
+                cand.package,
+                folder,
+                runner="local",
+                started=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
+            ),
             Path(digest_folder),
             log,
         )
@@ -504,6 +545,7 @@ def sync_builds(cfg, actions=actions_module, log: Callable = print) -> list[Buil
             reason=reason,
             seconds=rec.seconds,
             run_id=rec.run_id,
+            runner=rec.runner,
         )
         folders = _digest_folders(cfg, rec)
         _save(cfg, final, folders[0] if folders else None, log)

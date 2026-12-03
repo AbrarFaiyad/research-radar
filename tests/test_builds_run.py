@@ -943,3 +943,126 @@ def test_read_record_defaults_old_records_to_actions(on_cfg):
         json.dumps({"day": "2026-11-20", "status": "failed"}), "utf-8"
     )
     assert run_mod.read_record(on_cfg, "2026-11-20").runner == "actions"
+
+
+# ---- local publish timeout, sync and the interrupted rule ----------------------------------------
+def local_building(cfg, day, *, minutes_ago, run_id=None, folder=None):
+    started = dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes_ago)
+    return {
+        "day": day,
+        "status": "building",
+        "package": "ase",
+        "folder": folder or f"{day}_ase_old-task",
+        "url": "",
+        "reason": "",
+        "seconds": 0,
+        "run_id": run_id,
+        "runner": "local",
+        "started": started.isoformat(),
+    }
+
+
+def put_record(cfg, data, digest_folder=None):
+    rdir = cfg.builds_dir / "records"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / f"{data['day']}.json").write_text(json.dumps(data), "utf-8")
+    if digest_folder is not None:
+        digest_folder.mkdir(parents=True, exist_ok=True)
+        (digest_folder / "build.json").write_text(json.dumps(data), "utf-8")
+
+
+def test_publish_timeout_with_a_run_stays_building(local_cfg, digest, result):
+    fake = FakeLocal(publish=(88, "failed", "publish timed out"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.run_id, rec.runner, rec.url) == ("building", 88, "local", "")
+    data = records(local_cfg)
+    assert (data["status"], data["run_id"], data["runner"]) == ("building", 88, "local")
+    assert json.loads((digest / "build.json").read_text("utf-8")) == data
+    assert history(local_cfg) == {"published": [], "attempts": []}
+    assert leftover_scratch(local_cfg) == []
+
+
+@pytest.mark.parametrize(
+    "publish",
+    [(None, "failed", "could not find the workflow run"), (None, "failed", "publish timed out")],
+)
+def test_publish_without_a_run_id_is_failed(local_cfg, digest, result, publish):
+    rec = go_local(local_cfg, digest, result, FakeLocal(publish=publish))
+    assert (rec.status, rec.reason, rec.run_id) == ("failed", publish[2], None)
+
+
+def test_sync_finishes_a_timed_out_local_publish(local_cfg, result):
+    digest = local_cfg.digests_dir / "2026-11-21"
+    digest.mkdir(parents=True)
+    built = go_local(
+        local_cfg, digest, result, FakeLocal(publish=(88, "failed", "publish timed out"))
+    )
+    fake = FakeActions(state="success")
+    done = sync_builds(local_cfg, actions=fake, log=lambda *_: None)
+    assert [(r.status, r.runner) for r in done] == [("published", "local")]
+    assert fake.calls == [("wait_run", 88, 0), ("outcome", 88, built.folder)]
+    rec = records(local_cfg)
+    assert (rec["status"], rec["runner"], rec["run_id"]) == ("published", "local", 88)
+    assert rec["url"] == actions_module.url(local_cfg, built.folder)
+    assert json.loads((digest / "build.json").read_text("utf-8")) == rec
+    assert history(local_cfg)["published"] == [
+        {"package": "mace", "folder": built.folder, "url": rec["url"]}
+    ]
+
+
+def test_local_record_waiting_for_sync_is_not_interrupted(local_cfg, digest, result):
+    old = local_building(local_cfg, "2026-11-20", minutes_ago=10_000, run_id=55)
+    put_record(local_cfg, old)
+    fake = FakeLocal()
+    go_local(local_cfg, digest, result, fake)
+    assert records(local_cfg, "2026-11-20") == old
+    assert "remove_leftovers" not in fake.names()
+
+
+def test_old_same_day_local_building_is_interrupted(local_cfg, digest, result, tmp_path):
+    limit = run_mod.local_limit_min(local_cfg)
+    old_digest = local_cfg.digests_dir / "2026-11-21-early"
+    stale = local_building(local_cfg, "2026-11-21", minutes_ago=limit + 1)
+    put_record(local_cfg, stale, old_digest)
+    fake = FakeLocal()
+    rec = go_local(local_cfg, digest, result, fake)
+    assert rec.status == "published"  # not skipped as still running
+    assert fake.names().index("remove_leftovers") < fake.names().index("run_local")
+    marker = json.loads((old_digest / "build.json").read_text("utf-8"))
+    assert (marker["status"], marker["reason"]) == ("failed", "build was interrupted")
+    assert {"package": "ase", "status": "failed", "reason": "build was interrupted"} in history(
+        local_cfg
+    )["attempts"]
+
+
+def test_recent_same_day_local_building_still_skips(local_cfg, digest, result):
+    running = local_building(local_cfg, "2026-11-21", minutes_ago=5)
+    put_record(local_cfg, running)
+    fake = FakeLocal()
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("skipped", "a build is still running")
+    assert fake.calls == []
+    assert records(local_cfg) == running
+
+
+def test_recent_local_building_of_an_earlier_day_is_left_alone(local_cfg, digest, result):
+    running = local_building(local_cfg, "2026-11-20", minutes_ago=5)
+    put_record(local_cfg, running)
+    fake = FakeLocal()
+    go_local(local_cfg, digest, result, fake)
+    assert records(local_cfg, "2026-11-20") == running
+    assert "remove_leftovers" not in fake.names()
+
+
+def test_local_building_record_has_a_start_time(local_cfg, digest, result):
+    events = []
+    go_local(local_cfg, digest, result, FakeLocal(events=events))
+    building = next(e[1] for e in events if isinstance(e, tuple))
+    started = dt.datetime.fromisoformat(building["started"])
+    assert abs((dt.datetime.now(dt.UTC) - started).total_seconds()) < 60
+    assert "started" not in records(local_cfg)  # only a running build carries it
+
+
+def test_local_limit_covers_build_and_publish(local_cfg):
+    local_cfg.builds.time_limit_min = 90
+    assert run_mod.local_limit_min(local_cfg) >= 90 + 20 + 10

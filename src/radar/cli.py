@@ -92,6 +92,15 @@ def _audio_maker(cfg: Config):
 BUILD_SETUP_MIN = 10
 
 
+def _build_budget_min(cfg: Config) -> float:
+    """How long the daily run waits for the build stage."""
+    if cfg.builds.runner == "local":
+        from .builds.run import local_limit_min
+
+        return local_limit_min(cfg)  # the whole local build and its publish
+    return cfg.builds.poll_min + BUILD_SETUP_MIN
+
+
 def _sync_builds(cfg: Config) -> None:
     """Finish unfinished builds; a failure here never stops anything else."""
     from .builds import run as build_run
@@ -137,7 +146,7 @@ class DailyBuild:
         if self.thread is None:
             _sync_builds(self.cfg)  # no new digest today, but unfinished builds still get closed
             raise StageSkipped("no new digest to build from")
-        budget_min = self.cfg.builds.poll_min + BUILD_SETUP_MIN
+        budget_min = _build_budget_min(self.cfg)
         self.thread.join(max(budget_min, 0) * 60)
         record = self.record
         if self.thread.is_alive() or record is None:

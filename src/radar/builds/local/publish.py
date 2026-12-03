@@ -37,6 +37,7 @@ APPEAR_ATTEMPTS = 20
 APPEAR_WAIT_S = 6
 STATUS_MAX = 4096
 STATUSES = ("published", "did_not_run", "blocked", "failed")
+TIMED_OUT = "publish timed out"
 
 _publisher_module: Any = None
 
@@ -287,7 +288,7 @@ def wait_publish(
     try:
         conclusion = actions.wait_run(cfg, run_id, limit_s, gh=gh, sleep=sleep, clock=clock)
         if conclusion == "building":
-            return run_id, "failed", "publish timed out"
+            return run_id, "failed", TIMED_OUT
         status, reason = actions.outcome(cfg, run_id, folder, gh=gh, sleep=sleep)
     except ActionsError as exc:
         return run_id, "failed", str(exc)

@@ -25,9 +25,10 @@ def make_digest(cfg, name="2026-11-19", with_result=True):
     return folder
 
 
-def daily_setup(cfg, monkeypatch, build_fn, *, mode="with_digest", audio_fn=None):
+def daily_setup(cfg, monkeypatch, build_fn, *, mode="with_digest", audio_fn=None, runner="actions"):
     """Fake every stage except the daily wiring; returns the list of stage calls."""
     cfg.builds.enabled = True
+    cfg.builds.runner = runner
     cfg.builds.mode = mode
     cfg.email.enabled = True
     cfg.notebooklm.enabled = audio_fn is not None
@@ -629,9 +630,8 @@ def test_daily_run_continues_when_build_skips(cfg, monkeypatch):
     def build(cfg_, folder, result, **kw):
         return real_run_build(cfg_, folder, {"items": [item]}, local=local, **kw)
 
-    calls = daily_setup(cfg, monkeypatch, build)
+    calls = daily_setup(cfg, monkeypatch, build, runner="local")
     cfg.builds.repo = "owner/daily"
-    cfg.builds.runner = "local"
     monkeypatch.setattr(run_mod, "_committed_profile", lambda root: ("# profile\n", ""))
     assert cli.cmd_daily(cfg, SimpleNamespace()) == 0
     assert calls == ["scan", "digest", "email"]
@@ -641,3 +641,34 @@ def test_daily_run_continues_when_build_skips(cfg, monkeypatch):
     assert run["stages"][3]["name"] == "email" and run["stages"][3]["ok"]
     marker = json.loads((cfg.digests_dir / "2026-11-19" / "build.json").read_text("utf-8"))
     assert (marker["status"], marker["reason"]) == ("skipped", "Docker is not running")
+
+
+def test_local_build_wait_covers_the_whole_local_build(cfg):
+    cfg.builds.runner = "local"
+    cfg.builds.time_limit_min = 90
+    cfg.builds.poll_min = 5
+    assert cli._build_budget_min(cfg) >= 90 + 20 + 10
+    cfg.builds.runner = "actions"
+    assert cli._build_budget_min(cfg) == 5 + cli.BUILD_SETUP_MIN
+
+
+def test_daily_waits_the_local_budget(cfg, monkeypatch):
+    """A local build still going past the local budget: the stage reports it unfinished."""
+    release = threading.Event()
+
+    def build(cfg_, folder, result, **kw):
+        release.wait(10)
+        return BuildRecord(day="d", status="published")
+
+    daily_setup(cfg, monkeypatch, build, runner="local")
+    cfg.builds.poll_min = 10_000  # the Actions wait must not be used on a local day
+    seen = []
+    real = cli._build_budget_min
+    monkeypatch.setattr(cli, "_build_budget_min", lambda c: seen.append(real(c)) or 0.001)
+    try:
+        cli.cmd_daily(cfg, SimpleNamespace())
+    finally:
+        release.set()
+    assert seen == [cfg.builds.time_limit_min + 20 + 10]
+    stage = latest_run(cfg)["stages"][2]
+    assert not stage["ok"] and "build did not finish" in stage["error"]
