@@ -250,7 +250,7 @@ def run_local(
             _call(fn, ["rm", "-f", name], DOCKER_TIMEOUT_S)
         try:
             llm.unload_all(cfg, http)
-        except LocalError:
+        except Exception:  # noqa: BLE001 - the post-build unload never fails the build
             log("builds: could not unload the demo models")
     if status == "failed" and os.path.lexists(scratch):
         with contextlib.suppress(OSError):

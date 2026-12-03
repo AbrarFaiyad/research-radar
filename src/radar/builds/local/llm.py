@@ -7,6 +7,7 @@ never HTTP bodies or subprocess output.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -136,10 +137,15 @@ def unload_all(cfg: Config, http: Http | None = None) -> None:
 
 
 def prepare(cfg: Config, hardware: str, http: Http | None = None) -> dict[str, str]:
-    """Free GPU memory, load the demo model if the build needs one, return the container env."""
-    unload_all(cfg, http)
+    """Free GPU memory, load the demo model if the build needs one, return the container env.
+
+    A cpu or gpu build does not need Ollama: if it is down, nothing is loaded and the GPU is free.
+    """
     if hardware not in ("llm", "gpu+llm"):
+        with contextlib.suppress(LocalError):
+            unload_all(cfg, http)
         return {}
+    unload_all(cfg, http)
     model = DEMO_SMALL if hardware == "gpu+llm" else DEMO
     _post(cfg, http, {"model": model, "keep_alive": KEEP_ALIVE}, LOAD_TIMEOUT_S)
     port = urlparse(cfg.llm.host).port or 11434

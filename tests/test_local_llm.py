@@ -113,16 +113,29 @@ def test_model_present_reads_tags():
     assert llm.model_present(make_cfg(), "radar-demo-small", http=http) is False
 
 
-def test_ollama_down_raises_local_error():
-    class Down:
-        def get(self, url, timeout):
-            raise OSError("refused")
+class Down:
+    def get(self, url, timeout):
+        raise OSError("refused")
 
-        def post(self, url, payload, timeout):
-            raise OSError("refused")
+    def post(self, url, payload, timeout):
+        raise OSError("refused")
 
+
+@pytest.mark.parametrize("hardware", ["llm", "gpu+llm"])
+def test_ollama_down_raises_local_error_when_the_build_needs_the_llm(hardware):
     with pytest.raises(LocalError, match="Ollama is not running"):
-        llm.prepare(make_cfg(), "cpu", http=Down())
+        llm.prepare(make_cfg(), hardware, http=Down())
+
+
+@pytest.mark.parametrize("hardware", ["cpu", "gpu"])
+def test_ollama_down_is_fine_when_the_build_needs_no_llm(hardware):
+    # nothing is loaded when Ollama is down, so the GPU is already free
+    assert llm.prepare(make_cfg(), hardware, http=Down()) == {}
+
+
+def test_ollama_down_still_raises_from_unload_all():
+    with pytest.raises(LocalError, match="Ollama is not running"):
+        llm.unload_all(make_cfg(), http=Down())
 
 
 def test_default_runner_argv_and_env(monkeypatch):

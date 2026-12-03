@@ -270,14 +270,60 @@ def test_missing_token_fails_without_a_container(cfg, monkeypatch):
     assert fake.calls == []
 
 
-def test_ollama_down_fails_with_fixed_phrase(cfg, token):
-    class DownHttp(FakeHttp):
-        def get(self, url, timeout):
-            raise OSError("refused")
+class DownHttp(FakeHttp):
+    def get(self, url, timeout):
+        raise OSError("refused")
 
-    (status, reason), fake = go(cfg, http=DownHttp())
+    def post(self, url, payload, timeout):
+        raise OSError("refused")
+
+
+@pytest.mark.parametrize("hardware", ["llm", "gpu+llm"])
+def test_ollama_down_fails_llm_days_with_fixed_phrase(cfg, token, hardware):
+    (status, reason), fake = go(cfg, http=DownHttp(), hardware=hardware)
     assert (status, reason) == ("failed", "Ollama is not running")
     assert not fake.by("start")
+
+
+@pytest.mark.parametrize("hardware", ["cpu", "gpu"])
+def test_ollama_down_does_not_stop_cpu_or_gpu_days(cfg, token, hardware):
+    logs = []
+    (status, reason), fake = go(cfg, http=DownHttp(), hardware=hardware, logs=logs)
+    assert (status, reason) == ("ready", "")
+    assert "OPENAI_BASE_URL" not in " ".join(fake.by("start")[0] + fake.by("final")[0])
+    assert "builds: could not unload the demo models" in logs  # post-build unload never fails
+
+
+def test_post_build_unload_failure_never_fails_the_build(cfg, token):
+    class DiesLater(FakeHttp):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def get(self, url, timeout):
+            self.calls += 1
+            if self.calls > 1:
+                raise OSError("refused")
+            return super().get(url, timeout)
+
+    (status, reason), _ = go(cfg, http=DiesLater(), hardware="llm")
+    assert (status, reason) == ("ready", "")
+
+
+def test_post_build_unload_odd_reply_never_fails_the_build(cfg, token):
+    class OddLater(FakeHttp):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def get(self, url, timeout):
+            self.calls += 1
+            return {"models": [1]} if self.calls > 1 else super().get(url, timeout)
+
+    logs = []
+    (status, reason), _ = go(cfg, http=OddLater(), hardware="llm", logs=logs)
+    assert (status, reason) == ("ready", "")
+    assert "builds: could not unload the demo models" in logs
 
 
 def test_unload_runs_after_success(cfg, token):
