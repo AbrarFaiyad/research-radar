@@ -218,3 +218,11 @@ def test_email_build_line_building_needs_int_run_and_repo(tmp_path, build, repo)
     body = _body(tmp_path, build, repo=repo)
     assert "actions/runs" not in body
     assert "Daily build still running" in body
+
+
+def test_mail_line_local_building(tmp_path):
+    body = _body(
+        tmp_path, {"status": "building", "runner": "local", "run_id": 4242}, repo="own/builds"
+    )
+    assert "Daily build still running" in body
+    assert "actions/runs" not in body and "github.com" not in body

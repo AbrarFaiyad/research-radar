@@ -1,4 +1,7 @@
-"""Run one daily build: pick an item, start it on GitHub Actions, wait for it, record the result.
+"""Run one daily build: pick an item, build it, publish it, record the result.
+
+With `builds.runner == "local"` the build runs in Docker on this PC and is published through
+an incoming branch; with "actions" it runs in the GitHub Actions workflow.
 
 Privacy: only the public item fields, the committed field profile and the folder name are sent.
 Reasons in records are fixed phrases, never workflow output or file contents.
@@ -6,6 +9,7 @@ Reasons in records are fixed phrases, never workflow output or file contents.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -13,14 +17,27 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from radar.builds import actions as actions_module
 from radar.builds import scan
+from radar.builds import token as token_module
 from radar.builds.actions import ActionsError
-from radar.builds.local.runner import hardware_block
-from radar.builds.select import History, HistoryCorrupt, folder_name, pick
+from radar.builds.local import docker as docker_module
+from radar.builds.local import llm as llm_module
+from radar.builds.local import publish as publish_module
+from radar.builds.local import runner as runner_module
+from radar.builds.local import tripwire
+from radar.builds.local.runner import hardware_block, scratch_dir
+from radar.builds.select import (
+    HARDWARE_CPU,
+    HARDWARE_LOCAL,
+    History,
+    HistoryCorrupt,
+    folder_name,
+    pick,
+)
 
 DONE = ("published", "did_not_run")
 SYNC_LIMIT_S = 0  # sync polls each building record once
@@ -36,6 +53,15 @@ UNREADABLE = actions_module.UNREADABLE
 PROMPT_MAX_CHARS = 60_000
 PROMPT_BLOCKING = ("personal information", "local path", "secret pattern")
 TEMPLATE_RE = re.compile(r"\{\{(DAY|FIELD_PROFILE|ITEM_JSON|HARDWARE)\}\}")
+# Local runner: fixed phrases for skips (before any Claude turn) and failures
+DOCKER_DOWN = "Docker is not running"
+NO_IMAGE = "build image missing"
+NO_TOKEN = runner_module.NO_TOKEN  # "Claude token not stored"
+NO_MODEL = "demo model not available"
+LEAK_BLOCKED = "leak scan blocked the build"
+LOCAL_FAILED = "local build failed"
+INTERRUPTED = "build was interrupted"
+DEMO_MODELS = {"llm": llm_module.DEMO, "gpu+llm": llm_module.DEMO_SMALL}
 
 
 @dataclass
@@ -48,6 +74,47 @@ class BuildRecord:
     reason: str = ""
     seconds: float = 0
     run_id: int | None = None
+    runner: str = "actions"  # local | actions
+
+
+class LocalSteps:
+    """The real local-build steps; tests pass a fake with the same methods."""
+
+    @staticmethod
+    def available() -> bool:
+        return docker_module.available()
+
+    @staticmethod
+    def image_present() -> bool:
+        return docker_module.image_present()
+
+    @staticmethod
+    def get_token() -> str | None:
+        return token_module.get_token()
+
+    @staticmethod
+    def model_present(cfg, name: str) -> bool:
+        return llm_module.model_present(cfg, name)
+
+    @staticmethod
+    def run_local(cfg, folder: str, prompt: str, hardware: str, *, log: Callable):
+        return runner_module.run_local(cfg, folder, prompt, hardware, log=log)
+
+    @staticmethod
+    def prepare_kit(cfg, scratch: Path):
+        return publish_module.prepare_kit(cfg, scratch)
+
+    @staticmethod
+    def push_incoming(cfg, folder: str, kit) -> None:
+        publish_module.push_incoming(cfg, folder, kit)
+
+    @staticmethod
+    def wait_publish(cfg, folder: str, since: dt.datetime):
+        return publish_module.wait_publish(cfg, folder, since)
+
+    @staticmethod
+    def remove_leftovers() -> int:
+        return docker_module.remove_leftovers()
 
 
 def render_prompt(template: str, day: str, item: dict, profile: str, *, hardware: str) -> str:
@@ -165,12 +232,107 @@ def _save(
     log(f"builds: {record.status}" + (f" ({record.reason})" if record.reason else ""))
 
 
+def _local_preflight(cfg, hardware: str, local) -> str:
+    """The skip reason when this PC cannot build today, else "". Runs before any Claude turn."""
+    if not local.available():
+        return DOCKER_DOWN
+    if not local.image_present():
+        return NO_IMAGE
+    try:
+        stored = bool((local.get_token() or "").strip())
+    except Exception:  # noqa: BLE001 - an unreadable Credential Manager is a missing token
+        stored = False
+    if not stored:
+        return NO_TOKEN
+    model = DEMO_MODELS.get(hardware)
+    if model:
+        try:
+            present = local.model_present(cfg, model)
+        except Exception:  # noqa: BLE001 - Ollama down or an odd reply: no model
+            present = False
+        if not present:
+            return NO_MODEL
+    return ""
+
+
+def _wipe_scratch(cfg, folder: str, log: Callable) -> None:
+    """Delete the build's scratch folder; it never outlives the build."""
+    try:
+        path = scratch_dir(cfg, folder)
+        if os.path.lexists(path):
+            tripwire.wipe(path)
+    except Exception:  # noqa: BLE001 - cleanup never breaks the daily run
+        log("builds: could not delete the scratch folder")
+
+
+def _build_on_pc(
+    cfg, folder: str, prompt: str, hardware: str, local, log: Callable
+) -> tuple[str, str, int | None]:
+    """Build in the local sandbox and publish through the incoming branch.
+
+    Returns (status, reason, run_id). Never raises: anything unexpected is a failed build.
+    The scratch folder is deleted in every case.
+    """
+    run_id = None
+    try:
+        status, reason = local.run_local(cfg, folder, prompt, hardware, log=log)
+        if status == "ready":
+            kit = local.prepare_kit(cfg, scratch_dir(cfg, folder))
+            if kit is None:
+                status, reason = "blocked", LEAK_BLOCKED
+            else:
+                log("builds: phase publish")
+                since = dt.datetime.now(dt.UTC)
+                try:
+                    local.push_incoming(cfg, folder, kit)
+                except ActionsError as exc:
+                    status, reason = "failed", str(exc)
+                else:
+                    run_id, status, reason = local.wait_publish(cfg, folder, since)
+        elif status not in ("failed", "blocked"):
+            status, reason = "failed", LOCAL_FAILED
+    except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
+        log(f"builds: local build crashed: {exc.__class__.__name__}")
+        status, reason = "failed", LOCAL_FAILED
+    finally:
+        _wipe_scratch(cfg, folder, log)
+    return status, reason, run_id
+
+
+def _close_interrupted(cfg, day: str, local, log: Callable) -> None:
+    """Mark local builds of earlier days still `building` as interrupted and clean up after them.
+
+    A local build lives inside this process, so one still `building` on a later day was cut
+    off by a crash, a reboot or the end of the daily run.
+    """
+    found = False
+    for path in sorted((cfg.builds_dir / "records").glob("*.json")):
+        rec = read_record(cfg, path.stem)
+        if rec is None or rec.status != "building" or rec.runner != "local" or path.stem >= day:
+            continue
+        found = True
+        final = replace(rec, status="failed", reason=INTERRUPTED)
+        folders = _digest_folders(cfg, rec)
+        _save(cfg, final, folders[0] if folders else None, log)
+        for extra in folders[1:]:
+            with contextlib.suppress(OSError):
+                _write_record(final, extra, cfg.builds_dir / "records")
+        if rec.folder:
+            _wipe_scratch(cfg, rec.folder, log)
+    if found:
+        try:
+            local.remove_leftovers()
+        except Exception:  # noqa: BLE001 - the build's own start cleans up too
+            log("builds: could not remove leftover build containers")
+
+
 def run_build(
     cfg,
     digest_folder: Path,
     result: dict,
     *,
     actions=actions_module,
+    local=None,
     today: dt.date | None = None,
     log: Callable = print,
     retry: bool = False,
@@ -180,6 +342,10 @@ def run_build(
     cand = None
     folder = ""
     run_id: int | None = None
+    b = cfg.builds
+    on_pc = b.runner == "local"
+    runner = "local" if on_pc else "actions"
+    local = local if local is not None else LocalSteps
 
     def finish(status: str, reason: str = "", url: str = "") -> BuildRecord:
         record = BuildRecord(
@@ -191,15 +357,17 @@ def run_build(
             reason=reason,
             seconds=round(time.monotonic() - start, 1),
             run_id=run_id,
+            runner=runner,
         )
         _save(cfg, record, Path(digest_folder), log)
         return record
 
-    b = cfg.builds
     if not b.enabled:
         return finish("skipped", "builds disabled")
     if not b.repo:
         return finish("skipped", "no target repo")
+    if on_pc:
+        _close_interrupted(cfg, day, local, log)
     profile, why = _committed_profile(cfg.root)
     if profile is None:
         return finish("skipped", why)
@@ -209,18 +377,19 @@ def run_build(
             return finish("skipped", "already published today")
         if not retry and _status_of(cfg.builds_dir / "records" / f"{day}.json") == "building":
             return finish("skipped", STILL_RUNNING)
-        cand, reason = pick(result, history.built())
+        # GitHub-hosted runners have no GPU and no local LLM
+        cand, reason = pick(result, history.built(), HARDWARE_LOCAL if on_pc else HARDWARE_CPU)
     except HistoryCorrupt:
         return finish("skipped", "build history file is corrupt")
     if cand is None:
         return finish("skipped", reason)
 
     folder = folder_name(day, cand.package, cand.title)
+    hardware = cand.hardware if on_pc else "cpu"
     try:
         template = (cfg.root / "prompts" / "build_task.md").read_text(encoding="utf-8")
-        # GitHub-hosted runners have no GPU and no local LLM
         prompt = render_prompt(
-            template, day, cand.item, profile, hardware=hardware_block("cpu", cfg)
+            template, day, cand.item, profile, hardware=hardware_block(hardware, cfg)
         )
     except OSError:
         return finish("failed", "could not prepare the build prompt")
@@ -228,6 +397,22 @@ def run_build(
         return finish("skipped", "build prompt too long")
     if _prompt_leaks(cfg, prompt):
         return finish("skipped", "build prompt contains personal information")
+
+    if on_pc:
+        why = _local_preflight(cfg, hardware, local)
+        if why:
+            return finish("skipped", why)
+        # Written now, so a crash while building is found and closed by the next local run.
+        _save(
+            cfg,
+            BuildRecord(day, "building", cand.package, folder, runner="local"),
+            Path(digest_folder),
+            log,
+        )
+        log(f"builds: starting {cand.package} on this PC")
+        status, reason, run_id = _build_on_pc(cfg, folder, prompt, hardware, local, log)
+        return finish(status, reason, actions.url(cfg, folder) if status in DONE else "")
+
     names = actions.secret_names(b.repo)
     if names is None:
         return finish("skipped", "could not check the repo secrets")

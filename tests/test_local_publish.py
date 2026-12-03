@@ -432,3 +432,40 @@ def test_wait_publish_times_out(pcfg):
         pcfg, FOLDER, SINCE, gh=gh, sleep=sleep, clock=lambda: t["now"], limit_s=100
     )
     assert got == (77, "failed", "publish timed out")
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "jobs"),
+    [
+        ("cancelled", [{"name": "publish", "conclusion": "cancelled"}]),
+        ("cancelled", []),  # cancelled before the job started
+        ("failure", [{"name": "publish", "conclusion": "cancelled"}]),
+    ],
+)
+def test_wait_publish_cancelled_run_is_failed(pcfg, conclusion, jobs):
+    gh = FakeGh(view={"status": "completed", "conclusion": conclusion}, jobs=jobs)
+    assert wait(pcfg, gh) == (77, "failed", "workflow cancelled")
+
+
+def test_wait_publish_bad_branch_name_is_failed(pcfg):
+    gh = FakeGh(
+        view={"status": "completed", "conclusion": "failure"},
+        jobs=[
+            {
+                "name": "publish",
+                "conclusion": "failure",
+                "steps": [
+                    {"name": "Validate branch name", "conclusion": "failure"},
+                    {"name": "Download artifact", "conclusion": "skipped"},
+                    {"name": "Scan and commit", "conclusion": "skipped"},
+                    {"name": actions.SCAN_BLOCK_STEP, "conclusion": "skipped"},
+                ],
+            }
+        ],
+    )
+    assert wait(pcfg, gh) == (77, "failed", "publish step failed")
+
+
+def test_wait_publish_skipped_job_is_failed(pcfg):
+    gh = FakeGh(jobs=[{"name": "publish", "conclusion": "skipped"}])
+    assert wait(pcfg, gh) == (77, "failed", "unexpected build result")

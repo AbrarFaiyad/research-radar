@@ -599,3 +599,45 @@ def test_builds_key_prompt_mentions_the_setup_token_command(cfg, monkeypatch, ca
     assert cli.cmd_builds_key(cfg, SimpleNamespace()) == 0
     out = capsys.readouterr().out
     assert "claude setup-token" in out and "CLAUDE_CODE_OAUTH_TOKEN" in out and KEY not in out
+
+
+def test_daily_run_continues_when_build_skips(cfg, monkeypatch):
+    """A local build day with Docker down: the real run_build skips, the email still goes."""
+    real_run_build = run_mod.run_build
+    item = {
+        "title": "MACE LoRA finetune",
+        "code_url": "https://github.com/ACEsuit/mace",
+        "license": "MIT",
+        "hardware": "gpu",
+    }
+
+    def never(*a, **k):
+        raise AssertionError("no local step may run after the Docker check")
+
+    local = SimpleNamespace(
+        available=lambda: False,
+        image_present=never,
+        get_token=never,
+        model_present=never,
+        run_local=never,
+        prepare_kit=never,
+        push_incoming=never,
+        wait_publish=never,
+        remove_leftovers=never,
+    )
+
+    def build(cfg_, folder, result, **kw):
+        return real_run_build(cfg_, folder, {"items": [item]}, local=local, **kw)
+
+    calls = daily_setup(cfg, monkeypatch, build)
+    cfg.builds.repo = "owner/daily"
+    cfg.builds.runner = "local"
+    monkeypatch.setattr(run_mod, "_committed_profile", lambda root: ("# profile\n", ""))
+    assert cli.cmd_daily(cfg, SimpleNamespace()) == 0
+    assert calls == ["scan", "digest", "email"]
+    run = latest_run(cfg)
+    stage = run["stages"][2]
+    assert stage["name"] == "build" and stage["skipped"] and stage["optional"]
+    assert run["stages"][3]["name"] == "email" and run["stages"][3]["ok"]
+    marker = json.loads((cfg.digests_dir / "2026-11-19" / "build.json").read_text("utf-8"))
+    assert (marker["status"], marker["reason"]) == ("skipped", "Docker is not running")

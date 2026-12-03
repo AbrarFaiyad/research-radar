@@ -8,6 +8,7 @@ from radar.builds import actions as actions_module
 from radar.builds import run as run_mod
 from radar.builds.actions import ActionsError
 from radar.builds.run import render_prompt, run_build, sync_builds
+from radar.builds.select import NO_ITEM
 
 DAY = dt.date(2026, 11, 21)
 URL_PREFIX = "https://github.com/owner/daily/tree/main/"
@@ -129,6 +130,7 @@ def git_root(tmp_path):
 def on_cfg(cfg, git_root):
     cfg.builds.enabled = True
     cfg.builds.repo = "owner/daily"
+    cfg.builds.runner = "actions"
     cfg.root = git_root
     return cfg
 
@@ -175,7 +177,8 @@ def test_published(on_cfg, digest, result):
         {"package": "mace", "folder": rec.folder, "url": rec.url}
     ]
     data = json.loads((digest / "build.json").read_text(encoding="utf-8"))
-    assert set(data) == {"day", "status", "package", "folder", "url", "seconds", "run_id"}
+    assert set(data) == {"day", "status", "package", "folder", "url", "seconds", "run_id", "runner"}
+    assert data["runner"] == "actions"
     assert records(on_cfg) == data
 
 
@@ -596,3 +599,347 @@ def test_a_finished_run_with_an_unreadable_result_stays_building(on_cfg, digest,
     assert rec.status == "building" and rec.run_id == 77
     done = sync_builds(on_cfg, actions=fake, log=lambda *_: None)
     assert done == [] and records(on_cfg)["status"] == "building"
+
+
+# ---- local runner ------------------------------------------------------------------------------
+class FakeLocal:
+    """Stands in for the local-build steps (docker, Ollama, keyring, runner, publish)."""
+
+    def __init__(
+        self,
+        *,
+        docker=True,
+        image=True,
+        token="tok",
+        model=True,
+        run=("ready", ""),
+        run_exc=None,
+        kit=True,
+        push_exc=None,
+        publish=(88, "published", ""),
+        events=None,
+    ):
+        self.docker, self.image, self.token, self.model = docker, image, token, model
+        self.run, self.run_exc, self.kit, self.push_exc = run, run_exc, kit, push_exc
+        self.publish = publish
+        self.calls = []
+        self.events = events if events is not None else []
+
+    def available(self):
+        self.calls.append(("available",))
+        return self.docker
+
+    def image_present(self):
+        self.calls.append(("image_present",))
+        return self.image
+
+    def get_token(self):
+        self.calls.append(("get_token",))
+        if isinstance(self.token, Exception):
+            raise self.token
+        return self.token
+
+    def model_present(self, cfg, name):
+        self.calls.append(("model_present", name))
+        return self.model
+
+    def run_local(self, cfg, folder, prompt, hardware, *, log):
+        self.calls.append(("run_local", folder, prompt, hardware))
+        self.events.append(("record at run_local", records(cfg)))
+        scratch = run_mod.scratch_dir(cfg, folder)
+        (scratch / "work").mkdir(parents=True)
+        (scratch / "work" / "demo.py").write_text("print(1)\n", encoding="utf-8")
+        if self.run_exc:
+            raise self.run_exc
+        return self.run
+
+    def prepare_kit(self, cfg, scratch):
+        self.calls.append(("prepare_kit", scratch))
+        return object() if self.kit else None
+
+    def push_incoming(self, cfg, folder, kit):
+        self.calls.append(("push_incoming", folder))
+        self.events.append("push")
+        if self.push_exc:
+            raise self.push_exc
+
+    def wait_publish(self, cfg, folder, since):
+        self.calls.append(("wait_publish", folder))
+        return self.publish
+
+    def remove_leftovers(self):
+        self.calls.append(("remove_leftovers",))
+        return 0
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+@pytest.fixture
+def local_cfg(on_cfg):
+    on_cfg.builds.runner = "local"
+    return on_cfg
+
+
+def go_local(cfg, digest, result, local, **kw):
+    kw.setdefault("log", lambda *_: None)
+    return go(cfg, digest, result, local=local, **kw)
+
+
+def scratch_root(cfg):
+    return cfg.builds_dir / "scratch"
+
+
+def leftover_scratch(cfg):
+    root = scratch_root(cfg)
+    return sorted(p.name for p in root.iterdir()) if root.exists() else []
+
+
+@pytest.mark.parametrize(
+    ("fake", "reason", "called"),
+    [
+        (FakeLocal(docker=False), "Docker is not running", ["available"]),
+        (FakeLocal(image=False), "build image missing", ["available", "image_present"]),
+        (FakeLocal(token=None), "Claude token not stored", ["available", "image_present"]),
+        (FakeLocal(token="  "), "Claude token not stored", ["available", "image_present"]),
+        (
+            FakeLocal(token=RuntimeError("keyring backend")),
+            "Claude token not stored",
+            ["available", "image_present"],
+        ),
+    ],
+)
+def test_docker_down_skips_before_claude(local_cfg, digest, result, fake, reason, called):
+    fake_actions = FakeActions()
+    rec = go_local(local_cfg, digest, result, fake, actions=fake_actions)
+    assert (rec.status, rec.reason) == ("skipped", reason)
+    assert fake.names()[: len(called)] == called
+    assert "run_local" not in fake.names() and "push_incoming" not in fake.names()
+    assert fake_actions.calls == []  # nothing reaches GitHub on a local day
+    data = json.loads((digest / "build.json").read_text("utf-8"))
+    assert (data["status"], data["reason"], data["runner"]) == ("skipped", reason, "local")
+    assert history(local_cfg) == {"published": [], "attempts": []}
+
+
+@pytest.mark.parametrize(
+    ("hardware", "model"), [("llm", "radar-demo"), ("gpu+llm", "radar-demo-small")]
+)
+def test_llm_day_without_model_skips(local_cfg, digest, hardware, model):
+    fake = FakeLocal(model=False)
+    rec = go_local(local_cfg, digest, {"items": [item(hardware=hardware)]}, fake)
+    assert (rec.status, rec.reason) == ("skipped", "demo model not available")
+    assert ("model_present", model) in fake.calls
+    assert fake.names()[:3] == ["available", "image_present", "get_token"]
+    assert "run_local" not in fake.names()
+
+
+def test_gpu_day_does_not_need_model(local_cfg, digest):
+    fake = FakeLocal(model=False)
+    rec = go_local(local_cfg, digest, {"items": [item(hardware="gpu")]}, fake)
+    assert rec.status == "published"
+    assert "model_present" not in fake.names()
+    run = next(c for c in fake.calls if c[0] == "run_local")
+    assert run[3] == "gpu"
+    assert run_mod.hardware_block("gpu", local_cfg) in run[2]
+
+
+def test_llm_day_with_model_runs(local_cfg, digest):
+    fake = FakeLocal()
+    rec = go_local(local_cfg, digest, {"items": [item(hardware="llm")]}, fake)
+    assert rec.status == "published"
+    assert ("model_present", "radar-demo") in fake.calls
+
+
+def test_local_publish_records_runner_and_url(local_cfg, digest, result):
+    events = []
+    fake = FakeLocal(events=events)
+    logs = []
+    rec = go_local(
+        local_cfg, digest, result, fake, log=lambda m: logs.append(m) or events.append(m)
+    )
+    assert (rec.status, rec.run_id, rec.runner) == ("published", 88, "local")
+    assert rec.url == actions_module.url(local_cfg, rec.folder)
+    data = records(local_cfg)
+    assert (data["status"], data["runner"], data["url"]) == ("published", "local", rec.url)
+    assert json.loads((digest / "build.json").read_text("utf-8")) == data
+    assert history(local_cfg)["published"] == [
+        {"package": "mace", "folder": rec.folder, "url": rec.url}
+    ]
+    assert fake.names() == [
+        "available",
+        "image_present",
+        "get_token",
+        "run_local",
+        "prepare_kit",
+        "push_incoming",
+        "wait_publish",
+    ]
+    assert fake.calls[4][1] == run_mod.scratch_dir(local_cfg, rec.folder)
+    # the building record was on disk before the build started
+    building = next(e[1] for e in events if isinstance(e, tuple))
+    assert (building["status"], building["runner"], building["run_id"]) == (
+        "building",
+        "local",
+        None,
+    )
+    assert events.index("builds: phase publish") < events.index("push")
+    assert leftover_scratch(local_cfg) == []
+
+
+def test_local_did_not_run_keeps_url(local_cfg, digest, result):
+    fake = FakeLocal(publish=(88, "did_not_run", "build did not run"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("did_not_run", "build did not run")
+    assert rec.url == actions_module.url(local_cfg, rec.folder)
+
+
+def test_leak_scan_blocks_before_push(local_cfg, digest, result):
+    fake = FakeLocal(kit=False)
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.url) == ("blocked", "leak scan blocked the build", "")
+    assert "push_incoming" not in fake.names() and "wait_publish" not in fake.names()
+    assert records(local_cfg)["runner"] == "local"
+    assert history(local_cfg)["attempts"][0]["status"] == "blocked"
+    assert leftover_scratch(local_cfg) == []
+
+
+@pytest.mark.parametrize(
+    "outcome", [("failed", "build hit the time limit"), ("blocked", "token tripwire")]
+)
+def test_local_failed_or_blocked_build_is_recorded(local_cfg, digest, result, outcome):
+    fake = FakeLocal(run=outcome)
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.url, rec.run_id) == (*outcome, "", None)
+    assert "prepare_kit" not in fake.names()
+    assert records(local_cfg)["status"] == outcome[0]
+    assert leftover_scratch(local_cfg) == []
+
+
+def test_push_error_is_a_fixed_phrase(local_cfg, digest, result):
+    fake = FakeLocal(push_exc=ActionsError("push failed"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("failed", "push failed")
+    assert "wait_publish" not in fake.names()
+    assert leftover_scratch(local_cfg) == []
+
+
+def test_publish_failure_keeps_the_run_id(local_cfg, digest, result):
+    fake = FakeLocal(publish=(88, "failed", "workflow cancelled"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.run_id, rec.url) == (
+        "failed",
+        "workflow cancelled",
+        88,
+        "",
+    )
+
+
+@pytest.mark.parametrize("where", ["run_local", "prepare_kit", "push_incoming", "wait_publish"])
+def test_any_local_crash_is_contained(local_cfg, digest, result, where):
+    fake = FakeLocal()
+    make_scratch = fake.run_local
+
+    def boom(*a, **k):
+        if where == "run_local":
+            make_scratch(*a, **k)
+        raise AttributeError("odd reply with C:/Users/secret/path")
+
+    setattr(fake, where, boom)
+    logs = []
+    rec = go_local(local_cfg, digest, result, fake, log=logs.append)
+    assert (rec.status, rec.reason) == ("failed", "local build failed")
+    assert "secret" not in json.dumps(records(local_cfg)) and not any("secret" in m for m in logs)
+    assert leftover_scratch(local_cfg) == []
+
+
+def test_stale_local_building_marked_interrupted(local_cfg, digest, result, tmp_path):
+    rdir = local_cfg.builds_dir / "records"
+    rdir.mkdir(parents=True)
+    stale_folder = "2026-11-20_ase_old-task"
+    stale = {
+        "day": "2026-11-20",
+        "status": "building",
+        "package": "ase",
+        "folder": stale_folder,
+        "url": "",
+        "reason": "",
+        "seconds": 0,
+        "run_id": None,
+        "runner": "local",
+    }
+    (rdir / "2026-11-20.json").write_text(json.dumps(stale), "utf-8")
+    old_digest = local_cfg.digests_dir / "2026-11-20"
+    old_digest.mkdir(parents=True)
+    (old_digest / "build.json").write_text(json.dumps(stale), "utf-8")
+    old_scratch = run_mod.scratch_dir(local_cfg, stale_folder)
+    (old_scratch / "work").mkdir(parents=True)
+    # an Actions build of an earlier day still running is sync's business, not this one's
+    actions_building = {**stale, "day": "2026-11-19", "run_id": 5, "runner": "actions"}
+    (rdir / "2026-11-19.json").write_text(json.dumps(actions_building), "utf-8")
+
+    fake = FakeLocal()
+    rec = go_local(local_cfg, digest, result, fake)
+    assert rec.status == "published"
+    old = records(local_cfg, "2026-11-20")
+    assert (old["status"], old["reason"], old["runner"]) == (
+        "failed",
+        "build was interrupted",
+        "local",
+    )
+    assert json.loads((old_digest / "build.json").read_text("utf-8")) == old
+    assert fake.names().count("remove_leftovers") == 1
+    assert fake.names().index("remove_leftovers") < fake.names().index("run_local")
+    assert records(local_cfg, "2026-11-19") == actions_building
+    assert leftover_scratch(local_cfg) == []
+    assert history(local_cfg)["attempts"] == [
+        {"package": "ase", "status": "failed", "reason": "build was interrupted"}
+    ]
+
+
+def test_no_stale_record_no_leftover_cleanup(local_cfg, digest, result):
+    fake = FakeLocal()
+    go_local(local_cfg, digest, result, fake)
+    assert "remove_leftovers" not in fake.names()
+
+
+def test_actions_runner_keeps_cpu_gate(on_cfg, digest):
+    fake = FakeActions()
+    fake_local = FakeLocal()
+    rec = go(on_cfg, digest, {"items": [item(hardware="gpu")]}, actions=fake, local=fake_local)
+    assert (rec.status, rec.reason) == ("skipped", NO_ITEM)
+    assert fake.calls == [] and fake_local.calls == []
+
+
+def test_actions_runner_never_touches_local(on_cfg, digest, result):
+    fake_local = FakeLocal()
+    rec = go(on_cfg, digest, result, local=fake_local)
+    assert (rec.status, rec.runner) == ("published", "actions")
+    assert fake_local.calls == []
+
+
+def test_local_runner_needs_no_repo_secret(local_cfg, digest, result):
+    fake = FakeActions(secrets=None)
+    rec = go_local(local_cfg, digest, result, FakeLocal(), actions=fake)
+    assert rec.status == "published" and fake.calls == []
+
+
+def test_sync_skips_local_building_record(local_cfg, digest, result):
+    rdir = local_cfg.builds_dir / "records"
+    rdir.mkdir(parents=True)
+    (rdir / "2026-11-20.json").write_text(
+        json.dumps({"day": "2026-11-20", "status": "building", "runner": "local", "run_id": None}),
+        "utf-8",
+    )
+    fake = FakeActions()
+    assert sync_builds(local_cfg, actions=fake, log=lambda *_: None) == []
+    assert fake.calls == []
+    assert records(local_cfg, "2026-11-20")["status"] == "building"
+
+
+def test_read_record_defaults_old_records_to_actions(on_cfg):
+    rdir = on_cfg.builds_dir / "records"
+    rdir.mkdir(parents=True)
+    (rdir / "2026-11-20.json").write_text(
+        json.dumps({"day": "2026-11-20", "status": "failed"}), "utf-8"
+    )
+    assert run_mod.read_record(on_cfg, "2026-11-20").runner == "actions"
