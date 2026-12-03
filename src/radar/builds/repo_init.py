@@ -35,6 +35,7 @@ ENV_ALLOW = ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"
 # Files kept in step with this version of Research Radar: (path in the repo, source here).
 MANAGED = (
     (".github/workflows/build.yml", TEMPLATE / "build.yml"),
+    (".github/workflows/incoming.yml", TEMPLATE / "incoming.yml"),
     ("tools/publish_build.py", TEMPLATE / "publish_build.py"),
     ("tools/scan.py", SCAN_SRC),
     ("tools/phases/plan.md", TEMPLATE / "tools" / "phases" / "plan.md"),
