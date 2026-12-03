@@ -120,3 +120,66 @@ def test_instructions_use_configured_reader():
     text = audio_instructions({"podcast_focus": ""}, reader="a battery chemist")
     assert text.startswith("Audience: a battery chemist.")
     assert "materials science PhD" not in text
+
+
+DROPDOWN_SNAP = """\
+- radiogroup "Format" [ref=e2063]:
+  - radio "Deep dive A lively conversation" [checked] [ref=e2069]
+- generic [ref=e2140]: Length
+- button "Length Default" [ref=e2143]:
+  - generic [ref=e2147]: Default
+"""
+
+RADIO_SNAP = """\
+- radio "Short" [ref=e10]
+- radio "Default" [checked] [ref=e11]
+- radio "Long" [ref=e12]
+"""
+
+
+def test_length_dropdown_is_read_from_the_snapshot():
+    from radar.notebooklm import length_dropdown
+
+    assert length_dropdown(DROPDOWN_SNAP) == ("e2143", "Default")
+    assert length_dropdown(RADIO_SNAP) is None
+
+
+class FakeLengthBrowser:
+    def __init__(self, snaps):
+        self.snaps = list(snaps)
+        self.clicks = []
+
+    async def call(self, tool, args):
+        if tool == "browser_snapshot":
+            return self.snaps.pop(0) if len(self.snaps) > 1 else self.snaps[0]
+        if tool == "browser_click":
+            self.clicks.append(args["target"])
+        return ""
+
+    async def wait(self, s):
+        return None
+
+
+def test_choose_length_keeps_a_dropdown_that_already_shows_it():
+    from radar.notebooklm import _choose_length
+
+    b = FakeLengthBrowser([DROPDOWN_SNAP])
+    asyncio.run(_choose_length(b, "Default"))
+    assert b.clicks == []
+
+
+def test_choose_length_opens_the_dropdown_and_picks_the_option():
+    from radar.notebooklm import _choose_length
+
+    menu = DROPDOWN_SNAP + '- listbox [ref=e300]:\n  - option "Short" [ref=e301]\n  - option "Long" [ref=e302]\n'
+    b = FakeLengthBrowser([DROPDOWN_SNAP, menu])
+    asyncio.run(_choose_length(b, "Long"))
+    assert b.clicks == ["e2143", "e302"]
+
+
+def test_choose_length_still_uses_the_old_radios():
+    from radar.notebooklm import _choose_length
+
+    b = FakeLengthBrowser([RADIO_SNAP])
+    asyncio.run(_choose_length(b, "Long"))
+    assert b.clicks == ["e12"]

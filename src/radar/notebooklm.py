@@ -164,6 +164,37 @@ async def _choose_radio(b: BrowserMCP, name: str) -> None:
         await b.call("browser_click", {"element": name, "target": wrapper})
 
 
+def length_dropdown(snapshot: str) -> tuple[str, str] | None:
+    """(ref, shown value) of the Length dropdown button, or None when the page uses radios.
+
+    NotebookLM replaced the Length radios with a dropdown in December 2026."""
+    m = re.search(r'- button "Length ([^"\n]+)"[^\n]*?\[ref=(e\d+)\]', snapshot)
+    return (m.group(2), m.group(1).strip()) if m else None
+
+
+async def _choose_length(b: BrowserMCP, label: str) -> None:
+    """Pick the episode length on either the old radios or the newer dropdown."""
+    snap = await _snap(b)
+    dropdown = length_dropdown(snap)
+    if dropdown is None:
+        await _choose_radio(b, label)
+        return
+    ref, shown = dropdown
+    if shown.lower() == label.lower():
+        return
+    await b.call("browser_click", {"element": "Length", "target": ref})
+    await b.wait(1)
+    menu = await _snap(b)
+    for role in ("option", "menuitemradio", "menuitem", "radio"):
+        try:
+            choice = find_ref(menu, role, label)
+        except LookupError:
+            continue
+        await b.call("browser_click", {"element": label, "target": choice})
+        return
+    raise LookupError(f'length "{label}" not found on the NotebookLM page')
+
+
 async def _wait_for_download(out_dir: Path, since: float, timeout_s: float = 180) -> Path:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
@@ -272,7 +303,7 @@ async def _generate_and_download(
         await _click(b, "button", "Audio Overview", snap)
         await b.wait(3)
         await _choose_radio(b, "Deep dive")
-        await _choose_radio(b, LENGTH_LABEL.get(nlm.length, "Default"))
+        await _choose_length(b, LENGTH_LABEL.get(nlm.length, "Default"))
         focus = find_ref(await _snap(b), "textbox", "What should the AI hosts focus on")
         await b.call(
             "browser_type",
