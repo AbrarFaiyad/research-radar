@@ -310,6 +310,7 @@ textarea.mid { min-height: 380px; }
   <div class="row" style="margin-bottom:12px">
     <button class="btn" id="p-init">Set up podcasts repo</button>
     <span class="muted">Publishes each day's podcast as a release in your public podcasts repo. Turn it on in Settings first.</span>
+    <button class="btn" id="g-rebuild" title="Rebuild the knowledge map of covered works from every digest folder">Rebuild map</button>
   </div>
   <div class="split">
     <div class="dlist" id="d-list"><p class="muted">Loading…</p></div>
@@ -598,6 +599,7 @@ async function showDigest(name, meta, btn) {
   $$("[data-dact]").forEach(b => b.onclick = () => startJob({action: b.dataset.dact, folder: name, ...(b.dataset.replace ? {replace: true} : {})}));
 }
 
+$("#g-rebuild").onclick = () => startJob({action: "graph-rebuild"});
 $("#p-init").onclick = async () => { if (await startJob({action: "podcast-init-repo"})) loadChecks(); };
 jobDone.push(j => { if (j.action.startsWith("podcast")) { if ($("#digests").classList.contains("active")) loadDigests(); loadChecks(); } });
 

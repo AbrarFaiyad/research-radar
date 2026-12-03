@@ -242,6 +242,7 @@ You never need the command line after installing; every command here is a button
 | `radar podcast [folder] --publish` | Publish a digest's episode as a release in the podcasts repo. A day that was skipped or failed can be retried | Digests, Publish podcast |
 | `radar podcast --init-repo` | Create the public podcasts repo and its README if missing | Digests, Set up podcasts repo |
 | `radar email [folder] [--test]` | Email a digest, or a short test message | Digests and Setup |
+| `radar graph [--rebuild]` | Show the knowledge map's size, or rebuild it from every digest folder | Digests, Rebuild map |
 | `radar daily` | Scan, digest, build (when enabled), and email as isolated stages, with a run record | Dashboard, Full daily run |
 | `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once. `--image` builds the local Docker image. `--pull-models` pulls the local demo models | Daily builds, Build now, Retry, Sync, Set up repo, Build image, Pull models |
 | `radar builds-key` | Store the Claude subscription token (hidden prompt) as the `CLAUDE_CODE_OAUTH_TOKEN` secret of the daily-builds repo, which only the actions runner uses. With the local runner, save the token in the panel instead, which stores it in Windows Credential Manager. Create the token with `claude setup-token` | Setup, Claude subscription token (daily builds) |
@@ -406,6 +407,12 @@ Set `runner = "actions"` under `[builds]` to build on GitHub instead. The steps 
 The checklist on the Setup tab shows each step as a check with a fix button. The Daily builds tab lists every build with its status and a link to its folder on GitHub, where the notebook and outputs are. It also has Build now, Sync, and Retry buttons.
 
 Build records and history stay on your PC, outside this repository, in `%LOCALAPPDATA%\ResearchRadar\builds` on Windows and `~/.local/share/research-radar/builds` elsewhere. They hold only the day, status, package, folder, and links. Set `work_dir` under `[builds]` to use another folder.
+
+## Knowledge map
+
+The radar remembers every work it has covered. Each digest adds its kept items to `data/knowledge_graph.json`, and writes what it added to `graph_delta.json` in the digest folder. Before Codex runs, the map tells it what was already covered, so repeats are dropped and follow-ups are labeled "Update on".
+
+The map holds only public fields: titles, links, topics, and dates. If the file is unreadable, the digest still runs and the map is left alone. To rebuild it from the digest folders, press Rebuild map on the Digests tab or run `radar graph --rebuild`. Turn it off with `enabled = false` under `[knowledge]` in Settings.
 
 ## Customizing the field
 

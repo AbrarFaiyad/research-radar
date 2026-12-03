@@ -519,3 +519,15 @@ def test_panel_asks_for_the_claude_subscription_token():
     assert '"builds-key", "Set token"' in html
     assert "claude setup-token" in html and "CLAUDE_CODE_OAUTH_TOKEN" in html
     assert "Anthropic API key" not in html and "ANTHROPIC_API_KEY" not in html
+
+
+def test_graph_rebuild_job_and_button(client):
+    from radar.ui.jobs import ACTIONS
+
+    assert ACTIONS["graph-rebuild"] == ["graph", "--rebuild"]
+    assert client.post("/api/jobs", json={"action": "graph-rebuild"}, headers=H).status_code == 200
+    assert client.runner.started[-1][0] == "graph-rebuild"
+    html = _page()
+    digests = html.split('<section id="digests"', 1)[1].split("</section>", 1)[0]
+    assert "Rebuild map" in digests and 'id="g-rebuild"' in digests
+    assert '"graph-rebuild"' in html

@@ -167,3 +167,110 @@ def test_corrupt_map_runs_digest_unfiltered_and_untouched(cfg, store):
     assert "## Covered before" not in seen["task"]
     assert any("without the repeat filter" in line for line in logs)
     assert path.read_bytes() == b"{not json"
+
+
+def test_graph_none_normalizes_novelty_to_new():
+    upd = _item(novelty="update", prior_title="MatCalc", whats_new="More.")
+    rep = _item(title="R", primary_url="https://x.org/r", code_url="", novelty="repeat")
+    out = apply_novelty(_result(upd, rep), None)
+    assert [i["novelty"] for i in out["items"]] == ["new", "new"] and out["repeats"] == []
+    assert "Update on" not in render_markdown(out, "d", 2)
+
+
+def test_repeat_without_matching_work_is_kept_as_new():
+    g = knowledge.Graph()
+    knowledge.merge_day(g, "2026-12-01", "f", [_item()])
+    stray = _item(title="Stray", primary_url="https://x.org/s", code_url="", novelty="repeat",
+                  prior_title="Never covered")
+    out = apply_novelty(_result(stray), g)
+    assert out["repeats"] == [] and out["items"][0]["novelty"] == "new"
+    by_prior = _item(title="Renamed", primary_url="https://x.org/n", code_url="",
+                     novelty="repeat", prior_title="MatCalc")
+    out = apply_novelty(_result(by_prior), g)
+    assert [i["title"] for i in out["repeats"]] == ["Renamed"] and out["items"] == []
+
+
+def _map(cfg):
+    return knowledge.Graph.load(cfg.data_dir / "knowledge_graph.json")
+
+
+def test_digest_writes_delta_and_map(cfg, store):
+    _post(store)
+    res = run_digest(
+        cfg, store, runner=_runner_for(_result(_item())), log=lambda s: None, today=TODAY
+    )
+    delta = json.loads((res.folder / "graph_delta.json").read_text(encoding="utf-8"))
+    assert delta["day"] == "2026-12-03" and delta["folder"] == res.folder.name
+    assert any(n["id"].startswith("w:") for n in delta["nodes"])
+    assert any(n.startswith("w:") for n in _map(cfg).nodes)
+
+
+def test_second_day_update_adds_updates_edge(cfg, store):
+    _graph_file(cfg)
+    _post(store)
+    upd = _item(title="MatCalc 2", primary_url="https://x.org/mc2", code_url="",
+                novelty="update", prior_title="MatCalc", whats_new="Adds phonons.")
+    run_digest(cfg, store, runner=_runner_for(_result(upd)), log=lambda s: None, today=TODAY)
+    assert [e["kind"] for e in _map(cfg).edges].count("updates") == 1
+
+
+def test_repeats_are_not_merged(cfg, store):
+    _graph_file(cfg)
+    before = (cfg.data_dir / "knowledge_graph.json").read_text(encoding="utf-8")
+    _post(store)
+    run_digest(
+        cfg, store, runner=_runner_for(_result(_item(novelty="repeat", prior_title="MatCalc"))),
+        log=lambda s: None, today=TODAY,
+    )
+    assert (cfg.data_dir / "knowledge_graph.json").read_text(encoding="utf-8") == before
+
+
+def test_disabled_knowledge_writes_no_delta_or_map(cfg, store):
+    cfg.knowledge.enabled = False
+    _post(store)
+    res = run_digest(
+        cfg, store, runner=_runner_for(_result(_item())), log=lambda s: None, today=TODAY
+    )
+    assert not (res.folder / "graph_delta.json").exists()
+    assert not (cfg.data_dir / "knowledge_graph.json").exists()
+
+
+def test_corrupt_map_not_overwritten_and_digest_stands(cfg, store):
+    path = cfg.data_dir / "knowledge_graph.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{not json")
+    _post(store)
+    res = run_digest(
+        cfg, store, runner=_runner_for(_result(_item())), log=lambda s: None, today=TODAY
+    )
+    assert res.kept == 1 and not (res.folder / "graph_delta.json").exists()
+    assert path.read_bytes() == b"{not json"
+
+
+def test_merge_failure_leaves_digest_intact(cfg, store, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("merge exploded")
+
+    monkeypatch.setattr(knowledge, "merge_day", boom)
+    _post(store)
+    logs, audio = [], []
+    res = run_digest(
+        cfg, store, runner=_runner_for(_result(_item())), log=logs.append, today=TODAY,
+        make_audio=lambda f, r: audio.append(1),
+    )
+    assert res.kept == 1 and res.summary_md.exists() and audio == [1]
+    assert any("knowledge map merge failed" in line for line in logs)
+
+
+def test_graph_rebuild_command(cfg, capsys):
+    from radar import cli
+
+    for name in ("2026-12-01", "2026-12-02"):
+        d = cfg.digests_dir / name
+        d.mkdir(parents=True)
+        (d / "codex_result.json").write_text(json.dumps(_result(_item())), encoding="utf-8")
+    assert cli.cmd_graph(cfg, cli.build_parser().parse_args(["graph", "--rebuild"])) == 0
+    out = capsys.readouterr().out
+    g = _map(cfg)
+    assert f"{len(g.nodes)} nodes" in out and f"{len(g.edges)} edges" in out
+    assert [n for n in g.nodes if n.startswith("w:")] == ["w:gh:example/matcalc"]

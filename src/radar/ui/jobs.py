@@ -39,6 +39,7 @@ ACTIONS: dict[str, list[str]] = {
     "build-init-repo": ["build", "--init-repo"],
     "build-image": ["build", "--image"],
     "pull-demo-models": ["build", "--pull-models"],
+    "graph-rebuild": ["graph", "--rebuild"],
 }
 
 

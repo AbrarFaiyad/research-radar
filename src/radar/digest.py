@@ -236,25 +236,29 @@ def _code_lines(p: dict) -> list[str]:
     return [f"Code: <{code}>" + (f" · license: {lic}" if lic else ""), ""]
 
 
-def apply_novelty(result: dict, graph: knowledge.Graph) -> dict:
-    """Move repeats out of `items`; an update with no matching covered work counts as new."""
+def apply_novelty(result: dict, graph: knowledge.Graph | None) -> dict:
+    """Move matched repeats out of `items`; anything the map cannot back up counts as new.
+
+    With no map (knowledge off or unreadable) every item is new: nothing is dropped.
+    """
     items, repeats = [], list(result.get("repeats", []))
     for item in result.get("items", []):
-        novelty = item.get("novelty", "new")
-        if novelty == "repeat":
-            repeats.append(item)
-            continue
         item = dict(item)
         item.pop("prior_first", None)
-        if novelty == "update":
+        novelty = item.get("novelty", "new")
+        wid = None
+        if graph is not None and novelty in ("update", "repeat"):
             urls = [u for u in (item.get("primary_url"), item.get("code_url")) if u]
             wid = knowledge.find_work(
                 graph, knowledge.match_keys(urls, item.get("prior_title") or "")
             )
-            if wid is None:
-                item["novelty"] = "new"
-            else:
-                item["prior_first"] = graph.nodes[wid]["first"]
+        if wid is None:
+            item["novelty"] = "new"
+        elif novelty == "repeat":
+            repeats.append(item)
+            continue
+        else:
+            item["prior_first"] = graph.nodes[wid]["first"]
         items.append(item)
     return {**result, "items": items, "repeats": repeats}
 
@@ -366,16 +370,15 @@ def run_digest(
     log("running Codex (web search on); this can take several minutes")
     runner(codex_command(cfg, folder, schema_path, out_path), task)
     result = json.loads(out_path.read_text(encoding="utf-8"))
-    if graph is not None:
-        result = apply_novelty(result, graph)
-        if result["repeats"] and not result["items"]:
-            result["headline"] = "Nothing new today"
-            result["overview"] = (
-                f"Reviewed {len(rows)} candidate posts. Everything worth keeping "
-                f"({len(result['repeats'])}) was already covered in earlier digests."
-            )
-            result["podcast_focus"] = ""
-        out_path.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
+    result = apply_novelty(result, graph)
+    if result["repeats"] and not result["items"]:
+        result["headline"] = "Nothing new today"
+        result["overview"] = (
+            f"Reviewed {len(rows)} candidate posts. Everything worth keeping "
+            f"({len(result['repeats'])}) was already covered in earlier digests."
+        )
+        result["podcast_focus"] = ""
+    out_path.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
 
     summary_md = folder / "summary.md"
     summary_md.write_text(render_markdown(result, today.isoformat(), len(rows)), encoding="utf-8")
@@ -385,6 +388,12 @@ def run_digest(
     # before audio, so an audio failure never triggers a second Codex run.
     store.record_digest(today.isoformat(), str(folder), [r["id"] for r in rows])
     log(f"Codex kept {len(result.get('items', []))} of {len(rows)}")
+
+    if graph is not None and result.get("items"):
+        try:
+            _merge_into_map(cfg, graph, folder, today.isoformat(), result["items"])
+        except Exception as e:  # noqa: BLE001 - the map is optional; the digest stands
+            log(f"knowledge map merge failed: {e}")
 
     if after_codex is not None and result.get("items"):
         try:
@@ -401,6 +410,16 @@ def run_digest(
     return DigestResult(folder, summary_md, audio, len(result.get("items", [])), len(rows))
 
 
+def _merge_into_map(
+    cfg: Config, graph: knowledge.Graph, folder: Path, day: str, items: list[dict]
+) -> None:
+    delta = knowledge.merge_day(graph, day, folder.name, items)
+    graph.save(cfg.data_dir / "knowledge_graph.json")
+    (folder / "graph_delta.json").write_text(
+        json.dumps(delta, indent=1, ensure_ascii=False), encoding="utf-8"
+    )
+
+
 def _load_graph(cfg: Config, log: Callable[[str], None]) -> knowledge.Graph | None:
     """The covered-works map, or None when knowledge is off or the file is unreadable."""
     if not cfg.knowledge.enabled:
@@ -408,7 +427,7 @@ def _load_graph(cfg: Config, log: Callable[[str], None]) -> knowledge.Graph | No
     try:
         return knowledge.Graph.load(cfg.data_dir / "knowledge_graph.json")
     except knowledge.GraphCorrupt:
-        log("knowledge map unreadable; running the digest without the repeat filter")
+        log("knowledge map unreadable; running the digest without the repeat filter or merge")
         return None
 
 

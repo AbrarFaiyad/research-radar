@@ -304,6 +304,23 @@ def cmd_digest(cfg, args) -> int:
     return _locked(cfg, "digest", lambda: stage_digest(cfg, args.no_audio))
 
 
+def cmd_graph(cfg, args) -> int:
+    from . import knowledge
+
+    path = cfg.data_dir / "knowledge_graph.json"
+    if args.rebuild:
+        with RunLock(cfg, owner="graph"):
+            g = knowledge.rebuild(cfg.digests_dir)
+            g.save(path)
+    else:
+        try:
+            g = knowledge.Graph.load(path)
+        except knowledge.GraphCorrupt as e:
+            raise UserError(f"knowledge map unreadable ({e}); run `radar graph --rebuild`") from None
+    print(f"knowledge map: {len(g.nodes)} nodes, {len(g.edges)} edges ({path})")
+    return 0
+
+
 def cmd_podcast(cfg, args) -> int:
     if args.init_repo:
         from . import podcasts
@@ -709,6 +726,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--all", action="store_true", help="include sent/skipped people")
     d = sub.add_parser("digest", help="Codex selects, sources, and summarizes; NotebookLM podcast")
     d.add_argument("--no-audio", action="store_true", help="skip the NotebookLM Audio Overview")
+    gr = sub.add_parser("graph", help="show or rebuild the knowledge map of covered works")
+    gr.add_argument(
+        "--rebuild", action="store_true", help="rebuild the map from every digest folder"
+    )
     pc = sub.add_parser("podcast", help="(re)generate the NotebookLM podcast for a digest")
     pc.add_argument(
         "folder", nargs="?", help="digest folder name, e.g. 2026-11-19 (default: latest)"
@@ -771,6 +792,7 @@ HANDLERS = {
     "reclassify": cmd_reclassify,
     "queue": cmd_queue,
     "digest": cmd_digest,
+    "graph": cmd_graph,
     "podcast": cmd_podcast,
     "notebooklm-login": cmd_notebooklm_login,
     "email-setup": cmd_email_setup,
