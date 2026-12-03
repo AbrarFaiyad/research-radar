@@ -294,6 +294,26 @@ def test_stale_scratch_is_replaced(cfg, token):
     assert status == "ready" and not (scratch / "work" / "old.txt").exists()
 
 
+def rendered_passes(cfg, hardware):
+    """The real prompt for each pass, as the container receives it: task prompt plus phase file."""
+    from radar.builds.run import render_prompt
+    from radar.config import REPO_ROOT
+
+    template = (REPO_ROOT / "prompts" / "build_task.md").read_text(encoding="utf-8")
+    prompt = render_prompt(
+        template, "2026-12-01", {}, "prof", hardware=hardware_block(hardware, cfg)
+    )
+    return [prompt + (runner.PHASES_DIR / f"{p}.md").read_text("utf-8") for p in runner.PHASES]
+
+
+def test_only_the_hardware_block_states_cpu_or_gpu(cfg):
+    for text in rendered_passes(cfg, "gpu"):
+        for phrase in ("on CPU", "CPU-only", "CPU only", "CPU", "{{HARDWARE}}"):
+            assert phrase not in text
+    for text in rendered_passes(cfg, "cpu"):
+        assert text.count("Use CPU only") == 1 and text.count("CPU") == 1
+
+
 def test_hardware_block_values(cfg):
     cpu = hardware_block("cpu", cfg)
     assert "Use CPU only. No GPU, no CUDA." in cpu

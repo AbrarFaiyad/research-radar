@@ -48,7 +48,7 @@ requirements.txt must include `papermill` and `ipykernel`, pinned like every oth
 ## Rules
 
 {{HARDWARE}}
-- After you finish, the workflow re-executes demo.ipynb with papermill (relative paths, kernel `python3`, 600 s per cell), so the notebook must run cleanly top to bottom on its own. The whole notebook must run in under 10 minutes on CPU.
+- After you finish, the workflow re-executes demo.ipynb with papermill (relative paths, kernel `python3`, 600 s per cell), so the notebook must run cleanly top to bottom on its own. The whole notebook must run in under 10 minutes on this machine.
 - Keep demo.ipynb under 1 MB: figures at most 100 dpi and about 6x4 inches, at most 5 inline figures, and print only short summaries (no large tables or arrays). Every file stays under 5 MB.
 - Set the notebook kernelspec to `python3`. If you test-run it, run `papermill demo.ipynb demo.ipynb` with relative paths from inside the build folder, using a venv under /tmp with ipykernel installed. Fix any failing cell and re-run, so no traceback outputs remain in the saved notebook.
 - Pin versions: every package in requirements.txt as `name==x.y.z`.
