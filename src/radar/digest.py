@@ -15,6 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import knowledge
+from .builds.select import HARDWARE
 from .config import Config
 from .db import Store
 
@@ -48,7 +50,11 @@ CODEX_SCHEMA = {
                     "confidence",
                     "code_url",
                     "license",
-                    "cpu_demo",
+                    "hardware",
+                    "novelty",
+                    "prior_title",
+                    "whats_new",
+                    "topics",
                 ],
                 "properties": {
                     "post_ids": {"type": "array", "items": {"type": "integer"}},
@@ -87,7 +93,11 @@ CODEX_SCHEMA = {
                     "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                     "code_url": _S,
                     "license": _S,
-                    "cpu_demo": {"type": "boolean"},
+                    "hardware": {"type": "string", "enum": list(HARDWARE)},
+                    "novelty": {"type": "string", "enum": ["new", "update", "repeat"]},
+                    "prior_title": _S,
+                    "whats_new": _S,
+                    "topics": {"type": "array", "items": _S},
                 },
             },
         },
@@ -133,18 +143,32 @@ def build_codex_task(
     max_items: int,
     today: dt.date | None = None,
     reader: str = "a researcher in the field described below",
+    graph: knowledge.Graph | None = None,
+    covered_limit: int = 300,
 ) -> str:
     blocks = []
     for r in rows:
         v = _post_view(r)
+        match = ""
+        if graph is not None:
+            wid = knowledge.find_work(graph, knowledge.match_keys(v["links"], ""))
+            if wid:
+                w = graph.nodes[wid]
+                match = f"- Links match covered work {w['title']} (first covered {w['first']})\n"
         blocks.append(
             f"### Candidate {v['post_id']}\n"
             f"- Posted by: {v['author']}\n"
             f"- Screen summary: {v['screen_summary']}\n"
             f"- Links: {', '.join(v['links']) or 'none'}\n"
+            f"{match}"
             f"- Post text:\n{v['text']}\n"
         )
+    covered = ""
+    lines = knowledge.covered_lines(graph, covered_limit) if graph is not None else []
+    if lines:
+        covered = "## Covered before\n\n" + "\n".join(lines) + "\n\n"
     return template.format(
+        covered=covered,
         today=(today or dt.date.today()).isoformat(),
         profile=profile.strip(),
         n=len(rows),
@@ -212,6 +236,43 @@ def _code_lines(p: dict) -> list[str]:
     return [f"Code: <{code}>" + (f" · license: {lic}" if lic else ""), ""]
 
 
+def apply_novelty(result: dict, graph: knowledge.Graph | None) -> dict:
+    """Move matched repeats out of `items`; anything the map cannot back up counts as new.
+
+    With no map (knowledge off or unreadable) every item is new: nothing is dropped.
+    """
+    items, repeats = [], list(result.get("repeats", []))
+    for item in result.get("items", []):
+        item = dict(item)
+        item.pop("prior_first", None)
+        novelty = item.get("novelty", "new")
+        wid = None
+        if graph is not None and novelty in ("update", "repeat"):
+            urls = [u for u in (item.get("primary_url"), item.get("code_url")) if u]
+            wid = knowledge.find_work(
+                graph, knowledge.match_keys(urls, item.get("prior_title") or "")
+            )
+        if wid is None:
+            item["novelty"] = "new"
+        elif novelty == "repeat":
+            repeats.append(item)
+            continue
+        else:
+            item["prior_first"] = graph.nodes[wid]["first"]
+        items.append(item)
+    return {**result, "items": items, "repeats": repeats}
+
+
+def _update_lines(p: dict) -> list[str]:
+    if p.get("novelty") != "update":
+        return []
+    first = f" (first covered {p['prior_first']})" if p.get("prior_first") else ""
+    out = [f"**Update on {p.get('prior_title', '')}**{first}", ""]
+    if (p.get("whats_new") or "").strip():
+        out += [f"What's new: {p['whats_new'].strip()}", ""]
+    return out
+
+
 def render_markdown(result: dict, day: str, reviewed: int) -> str:
     items = result.get("items", [])
     out = [
@@ -228,6 +289,7 @@ def render_markdown(result: dict, day: str, reviewed: int) -> str:
         src = f"<{p['primary_url']}>" if p["primary_url"].strip() else "Primary source not found."
         out += [
             f"## {i}. {p['title']}",
+            *_update_lines(p),
             (
                 f"*{p['authors']}* · {p['venue']} · {p['kind']} · impact: {p['impact']} · "
                 f"confidence: {p['confidence']}  "
@@ -288,6 +350,7 @@ def run_digest(
 
     folder = unique_folder(cfg.digests_dir, today.isoformat())
     template = (cfg.root / "prompts" / "codex_digest.md").read_text(encoding="utf-8")
+    graph = _load_graph(cfg, log)
     task = build_codex_task(
         rows,
         cfg.field_profile_text(),
@@ -296,6 +359,8 @@ def run_digest(
         cfg.digest.max_items,
         today=today,
         reader=cfg.profile.reader,
+        graph=graph,
+        covered_limit=cfg.knowledge.covered_limit,
     )
     (folder / "codex_task.md").write_text(task, encoding="utf-8")
     schema_path = folder / "codex_schema.json"
@@ -305,6 +370,15 @@ def run_digest(
     log("running Codex (web search on); this can take several minutes")
     runner(codex_command(cfg, folder, schema_path, out_path), task)
     result = json.loads(out_path.read_text(encoding="utf-8"))
+    result = apply_novelty(result, graph)
+    if result["repeats"] and not result["items"]:
+        result["headline"] = "Nothing new today"
+        result["overview"] = (
+            f"Reviewed {len(rows)} candidate posts. Everything worth keeping "
+            f"({len(result['repeats'])}) was already covered in earlier digests."
+        )
+        result["podcast_focus"] = ""
+    out_path.write_text(json.dumps(result, indent=1, ensure_ascii=False), encoding="utf-8")
 
     summary_md = folder / "summary.md"
     summary_md.write_text(render_markdown(result, today.isoformat(), len(rows)), encoding="utf-8")
@@ -315,7 +389,13 @@ def run_digest(
     store.record_digest(today.isoformat(), str(folder), [r["id"] for r in rows])
     log(f"Codex kept {len(result.get('items', []))} of {len(rows)}")
 
-    if after_codex is not None:
+    if graph is not None and result.get("items"):
+        try:
+            _merge_into_map(cfg, graph, folder, today.isoformat(), result["items"])
+        except Exception as e:  # noqa: BLE001 - the map is optional; the digest stands
+            log(f"knowledge map merge failed: {e}")
+
+    if after_codex is not None and result.get("items"):
         try:
             after_codex(folder, result)
         except Exception as e:  # noqa: BLE001 - builds are optional; the digest stands
@@ -328,6 +408,27 @@ def run_digest(
         except Exception as e:  # noqa: BLE001 - audio is optional; the written digest stands
             log(f"audio failed: {e}. Retry with `radar podcast {folder.name}`.")
     return DigestResult(folder, summary_md, audio, len(result.get("items", [])), len(rows))
+
+
+def _merge_into_map(
+    cfg: Config, graph: knowledge.Graph, folder: Path, day: str, items: list[dict]
+) -> None:
+    delta = knowledge.merge_day(graph, day, folder.name, items)
+    graph.save(cfg.data_dir / "knowledge_graph.json")
+    (folder / "graph_delta.json").write_text(
+        json.dumps(delta, indent=1, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _load_graph(cfg: Config, log: Callable[[str], None]) -> knowledge.Graph | None:
+    """The covered-works map, or None when knowledge is off or the file is unreadable."""
+    if not cfg.knowledge.enabled:
+        return None
+    try:
+        return knowledge.Graph.load(cfg.data_dir / "knowledge_graph.json")
+    except knowledge.GraphCorrupt:
+        log("knowledge map unreadable; running the digest without the repeat filter or merge")
+        return None
 
 
 def unique_folder(base: Path, name: str) -> Path:

@@ -92,6 +92,15 @@ def _audio_maker(cfg: Config):
 BUILD_SETUP_MIN = 10
 
 
+def _build_budget_min(cfg: Config) -> float:
+    """How long the daily run waits for the build stage."""
+    if cfg.builds.runner == "local":
+        from .builds.run import local_limit_min
+
+        return local_limit_min(cfg)  # the whole local build and its publish
+    return cfg.builds.poll_min + BUILD_SETUP_MIN
+
+
 def _sync_builds(cfg: Config) -> None:
     """Finish unfinished builds; a failure here never stops anything else."""
     from .builds import run as build_run
@@ -137,7 +146,7 @@ class DailyBuild:
         if self.thread is None:
             _sync_builds(self.cfg)  # no new digest today, but unfinished builds still get closed
             raise StageSkipped("no new digest to build from")
-        budget_min = self.cfg.builds.poll_min + BUILD_SETUP_MIN
+        budget_min = _build_budget_min(self.cfg)
         self.thread.join(max(budget_min, 0) * 60)
         record = self.record
         if self.thread.is_alive() or record is None:
@@ -295,6 +304,25 @@ def cmd_digest(cfg, args) -> int:
     return _locked(cfg, "digest", lambda: stage_digest(cfg, args.no_audio))
 
 
+def cmd_graph(cfg, args) -> int:
+    from . import knowledge
+
+    path = cfg.data_dir / "knowledge_graph.json"
+    if args.rebuild:
+        with RunLock(cfg, owner="graph"):
+            g = knowledge.rebuild(cfg.digests_dir)
+            g.save(path)
+    else:
+        try:
+            g = knowledge.Graph.load(path)
+        except knowledge.GraphCorrupt as e:
+            raise UserError(
+                f"knowledge map unreadable ({e}); run `radar graph --rebuild`"
+            ) from None
+    print(f"knowledge map: {len(g.nodes)} nodes, {len(g.edges)} edges ({path})")
+    return 0
+
+
 def cmd_podcast(cfg, args) -> int:
     if args.init_repo:
         from . import podcasts
@@ -363,6 +391,20 @@ def cmd_build(cfg, args) -> int:
             except ActionsError as e:
                 raise UserError(str(e)) from None
         return 0
+    if args.image or args.pull_models:
+        from .builds.local import docker, llm
+
+        with RunLock(cfg, owner="build"):
+            try:
+                if args.image:
+                    docker.build_image()
+                    print("build: image built")
+                else:
+                    llm.ensure_demo_models(cfg)
+                    print("build: demo models ready")
+            except docker.LocalError as e:
+                raise UserError(str(e)) from None
+        return 0
     if args.sync:
         with RunLock(cfg, owner="build"):
             finished = build_run.sync_builds(cfg)
@@ -408,7 +450,7 @@ def cmd_build(cfg, args) -> int:
 def cmd_builds_key(cfg, args) -> int:
     import getpass
 
-    from .builds import repo_init
+    from .builds import repo_init, token
     from .builds.actions import ActionsError
 
     print(
@@ -418,6 +460,13 @@ def cmd_builds_key(cfg, args) -> int:
     key = "".join(getpass.getpass("Claude subscription token: ").split())
     if not key:
         raise UserError("No token entered.")
+    if cfg.builds.runner == "local":
+        try:
+            token.set_token(key)
+        except Exception:  # noqa: BLE001 - keyring errors may quote the value
+            raise UserError("could not store the token in Credential Manager") from None
+        print("Saved in Windows Credential Manager.")
+        return 0
     try:
         repo_init.set_secret(cfg, key)
     except ActionsError as e:
@@ -686,6 +735,10 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--all", action="store_true", help="include sent/skipped people")
     d = sub.add_parser("digest", help="Codex selects, sources, and summarizes; NotebookLM podcast")
     d.add_argument("--no-audio", action="store_true", help="skip the NotebookLM Audio Overview")
+    gr = sub.add_parser("graph", help="show or rebuild the knowledge map of covered works")
+    gr.add_argument(
+        "--rebuild", action="store_true", help="rebuild the map from every digest folder"
+    )
     pc = sub.add_parser("podcast", help="(re)generate the NotebookLM podcast for a digest")
     pc.add_argument(
         "folder", nargs="?", help="digest folder name, e.g. 2026-11-19 (default: latest)"
@@ -719,6 +772,10 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument(
         "--init-repo", action="store_true", help="write the workflow files into the builds repo"
     )
+    bd.add_argument("--image", action="store_true", help="build the local Docker image")
+    bd.add_argument(
+        "--pull-models", action="store_true", help="pull and create the local demo models"
+    )
     ob = sub.add_parser("onboard", help="set up the field profile from a CV (the panel's wizard)")
     ob.add_argument("step", choices=["draft", "calibrate", "refine"])
     ob.add_argument("--source", choices=["live", "stored"], default="live")
@@ -744,6 +801,7 @@ HANDLERS = {
     "reclassify": cmd_reclassify,
     "queue": cmd_queue,
     "digest": cmd_digest,
+    "graph": cmd_graph,
     "podcast": cmd_podcast,
     "notebooklm-login": cmd_notebooklm_login,
     "email-setup": cmd_email_setup,

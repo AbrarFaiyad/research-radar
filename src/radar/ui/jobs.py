@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -10,6 +11,10 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_BUILD_ACTIONS = frozenset(  # actions that start containers
+    {"build", "build-sync", "build-image", "build-retry", "daily"}
+)
 
 ACTIONS: dict[str, list[str]] = {
     "daily": ["daily"],
@@ -37,6 +42,9 @@ ACTIONS: dict[str, list[str]] = {
     "build-retry": ["build", "--retry"],
     "build-sync": ["build", "--sync"],
     "build-init-repo": ["build", "--init-repo"],
+    "build-image": ["build", "--image"],
+    "pull-demo-models": ["build", "--pull-models"],
+    "graph-rebuild": ["graph", "--rebuild"],
 }
 
 
@@ -148,4 +156,9 @@ class JobRunner:
             )
         else:
             job.proc.terminate()
+        if job.action in _BUILD_ACTIONS:  # a killed build may leave containers behind
+            from radar.builds.local import docker
+
+            with contextlib.suppress(Exception):
+                docker.remove_leftovers()
         return True

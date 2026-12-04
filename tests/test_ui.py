@@ -178,6 +178,7 @@ def test_schema_covers_every_config_section():
         "email",
         "builds",
         "podcasts",
+        "knowledge",
     }
 
 
@@ -258,9 +259,57 @@ def test_builds_list_newest_first_with_running_job(client):
     assert client.get("/api/builds").json()["job"]["action"] == "build"
 
 
+def _set_runner(client, runner):
+    path = client.cfg.root / "config" / "config.toml"
+    path.write_text(f'[builds]\nrunner = "{runner}"\n', encoding="utf-8")
+
+
+def test_key_endpoint_local_runner_uses_keyring(client, monkeypatch):
+    from radar.builds import repo_init, token
+
+    _set_runner(client, "local")
+    saved, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda v: saved.append(v))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: secrets.append(key))
+    key = "sk-ant-oat01-" + "a" * 30
+    r = client.post("/api/builds/key", json={"key": f" {key}\n"}, headers=H)
+    assert r.status_code == 200 and r.json() == {"saved": True}
+    assert saved == [key] and secrets == []
+
+
+def test_key_endpoint_actions_runner_uses_secret(client, monkeypatch):
+    from radar.builds import repo_init, token
+
+    _set_runner(client, "actions")
+    saved, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda v: saved.append(v))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: secrets.append(key))
+    key = "sk-ant-oat01-" + "a" * 30
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 200 and secrets == [key] and saved == []
+
+
+def test_key_endpoint_never_echoes_token(client, monkeypatch):
+    from radar.builds import token
+
+    _set_runner(client, "local")
+    key = "sk-ant-oat01-" + "b" * 30
+
+    def boom(v):
+        raise RuntimeError("keyring broke on " + v)
+
+    monkeypatch.setattr(token, "set_token", boom)
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 400 and key not in r.text and "b" * 10 not in r.text
+    monkeypatch.setattr(token, "set_token", lambda v: None)
+    r = client.post("/api/builds/key", json={"key": key}, headers=H)
+    assert r.status_code == 200 and key not in r.text
+
+
 def test_builds_key_goes_to_the_repo_secret_and_is_never_echoed(client, monkeypatch):
     from radar.builds import repo_init
 
+    _set_runner(client, "actions")
     saved = []
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg, key: saved.append(key))
     key = "sk-ant-oat01-" + "a" * 30
@@ -274,6 +323,8 @@ def test_builds_key_goes_to_the_repo_secret_and_is_never_echoed(client, monkeypa
 def test_builds_key_failure_is_a_fixed_phrase(client, monkeypatch):
     from radar.builds import repo_init
     from radar.builds.actions import ActionsError
+
+    _set_runner(client, "actions")
 
     def boom(cfg, key):
         raise ActionsError("could not store the secret")
@@ -321,19 +372,38 @@ def test_page_has_builds_tab_and_key_field(client):
         assert needle in html
 
 
-def test_cancel_kills_the_job_without_docker(tmp_path, monkeypatch):
+def _cancel_job(tmp_path, monkeypatch, action):
     from types import SimpleNamespace
 
+    from radar.builds.local import docker
     from radar.ui import jobs
     from radar.ui.jobs import Job
 
-    killed = []
+    killed, swept = [], []
     monkeypatch.setattr(jobs.subprocess, "run", lambda argv, **kw: killed.append(argv))
+    monkeypatch.setattr(docker, "remove_leftovers", lambda *a, **kw: swept.append(1) or 0)
     r = JobRunner(tmp_path, tmp_path / "data", python="py")
-    r.current = Job("build", ["radar", "build"])
+    r.current = Job(action, ["radar", action])
     r.current.proc = SimpleNamespace(pid=4242, terminate=lambda: killed.append("term"))
     assert r.cancel() is True
+    return killed, swept
+
+
+def test_cancel_kills_the_job_without_docker(tmp_path, monkeypatch):
+    killed, swept = _cancel_job(tmp_path, monkeypatch, "build")
     assert killed
+    assert swept == [1]
+
+
+def test_cancel_of_a_build_sweeps_leftover_containers(tmp_path, monkeypatch):
+    for action in ("build", "build-sync", "build-image", "build-retry", "daily"):
+        _, swept = _cancel_job(tmp_path, monkeypatch, action)
+        assert swept == [1], action
+
+
+def test_cancel_of_a_non_build_does_not_sweep(tmp_path, monkeypatch):
+    killed, swept = _cancel_job(tmp_path, monkeypatch, "scan")
+    assert killed and swept == []
 
 
 def test_build_detail_links_to_github_only(client):
@@ -378,11 +448,89 @@ def test_local_work_folder_endpoints_are_gone(client):
     assert client.get("/api/builds/2026-11-19/file/plot.png").status_code == 404
 
 
-def test_page_has_no_dead_build_image_action_and_shows_run_link(client):
+def test_page_has_setup_actions_and_shows_run_link(client):
     html = client.get("/").text
-    assert "build-image" not in html and "work folder" not in html
+    assert "work folder" not in html
     for needle in ("Set up repo", ">Sync<", "run_url", "build-init-repo", "build-sync"):
         assert needle in html
+
+
+def _page():
+    from radar.ui import app as ui_app
+
+    return (Path(ui_app.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+
+def test_fix_labels_present():
+    html = _page()
+    assert '"build-image": "Build image"' in html
+    assert '"pull-demo-models": "Pull models"' in html
+
+
+@pytest.mark.parametrize("action", ["build-image", "pull-demo-models"])
+def test_jobs_exist(client, action):
+    r = client.post("/api/jobs", json={"action": action}, headers=H)
+    assert r.status_code == 200
+    assert client.runner.started[-1][0] == action
+
+
+def test_local_setup_jobs_run_the_build_flags():
+    from radar.ui.jobs import ACTIONS
+
+    assert ACTIONS["build-image"] == ["build", "--image"]
+    assert ACTIONS["pull-demo-models"] == ["build", "--pull-models"]
+
+
+def _key_card():
+    html = _page()
+    return html.split("const KEY_CARD = {", 1)[1].split("function renderKeyCard", 1)[0]
+
+
+def test_token_card_mentions_credential_manager():
+    local = _key_card().split("actions:", 1)[0]
+    assert "Windows Credential Manager" in local
+
+
+def test_token_card_states_the_risk():
+    local = _key_card().split("actions:", 1)[0]
+    assert "same container as the token" in local
+    assert "revoke the token any time in your Claude account" in local
+    assert local.count("revoke") == 1
+
+
+def test_actions_card_text_mentions_the_repo_secret():
+    actions = _key_card().split("actions:", 1)[1]
+    assert "CLAUDE_CODE_OAUTH_TOKEN" in actions and "daily-builds repo" in actions
+
+
+def test_card_text_lives_in_one_place():
+    html = _page()
+    assert html.count("Windows Credential Manager on this PC") == 1
+    assert "renderKeyCard(d.runner)" in html
+
+
+def test_builds_list_reports_the_runner(client):
+    assert client.get("/api/builds").json()["runner"] == "local"
+    _set_runner(client, "actions")
+    assert client.get("/api/builds").json()["runner"] == "actions"
+
+
+def test_phase_line_rendered():
+    html = _page()
+    assert 'id="b-phase"' in html
+    assert '"builds: phase "' in html
+
+
+def test_builds_list_passes_the_phase_through(client):
+    _make_build(client, status="building", runner="local", phase="review", run_id=None)
+    rec = client.get("/api/builds").json()["builds"][0]
+    assert rec["status"] == "building" and rec["phase"] == "review"
+
+
+def test_local_building_text_in_page():
+    html = _page()
+    assert "Building on this PC." in html
+    assert "Publishing; press Sync" in html
 
 
 def test_builds_key_rejects_a_short_token_with_the_new_wording(client):
@@ -402,3 +550,15 @@ def test_panel_asks_for_the_claude_subscription_token():
     assert '"builds-key", "Set token"' in html
     assert "claude setup-token" in html and "CLAUDE_CODE_OAUTH_TOKEN" in html
     assert "Anthropic API key" not in html and "ANTHROPIC_API_KEY" not in html
+
+
+def test_graph_rebuild_job_and_button(client):
+    from radar.ui.jobs import ACTIONS
+
+    assert ACTIONS["graph-rebuild"] == ["graph", "--rebuild"]
+    assert client.post("/api/jobs", json={"action": "graph-rebuild"}, headers=H).status_code == 200
+    assert client.runner.started[-1][0] == "graph-rebuild"
+    html = _page()
+    digests = html.split('<section id="digests"', 1)[1].split("</section>", 1)[0]
+    assert "Rebuild map" in digests and 'id="g-rebuild"' in digests
+    assert '"graph-rebuild"' in html

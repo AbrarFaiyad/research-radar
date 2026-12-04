@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 
+from radar.builds.select import HARDWARE
 from radar.classify import Classifier
 from radar.digest import (
     CODEX_SCHEMA,
@@ -244,15 +245,18 @@ def test_cpu_demo_is_judged_from_docs_not_a_run(cfg):
     # Codex runs read-only and cannot run a demo; "true only if it can run" made it
     # answer false for every item, so no daily build was ever picked.
     template = (cfg.root / "prompts" / "codex_digest.md").read_text(encoding="utf-8")
-    line = next(ln for ln in template.splitlines() if "cpu_demo:" in ln)
+    line = next(ln for ln in template.splitlines() if "hardware:" in ln)
     assert "do not need to run" in line
     assert "true only if" not in line
+    for value in HARDWARE:
+        assert f'"{value}"' in template
 
 
 def test_schema_has_build_fields():
     item = CODEX_SCHEMA["properties"]["items"]["items"]
-    assert {"code_url", "license", "cpu_demo"} <= set(item["required"])
-    assert item["properties"]["cpu_demo"]["type"] == "boolean"
+    assert {"code_url", "license", "hardware"} <= set(item["required"])
+    assert "cpu_demo" not in item["required"] and "cpu_demo" not in item["properties"]
+    assert item["properties"]["hardware"]["enum"] == list(HARDWARE)
 
 
 def test_after_codex_runs_before_audio(cfg, store):

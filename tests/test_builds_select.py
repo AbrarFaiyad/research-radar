@@ -1,8 +1,17 @@
 import pytest
 
-from radar.builds.select import History, HistoryCorrupt, folder_name, package_slug, pick
+from radar.builds.select import (
+    HARDWARE_CPU,
+    History,
+    HistoryCorrupt,
+    folder_name,
+    item_hardware,
+    normalize_license,
+    package_slug,
+    pick,
+)
 
-NO_ITEM = "no item with public code, an open license, and a CPU demo"
+NO_ITEM = "no item with public code and an open license that fits this PC"
 
 
 def item(title, code_url="", license_="", cpu=False, **extra):
@@ -57,6 +66,62 @@ def test_compound_or_unknown_license_skipped():
 
 def test_cpu_demo_required():
     assert pick(result_with([item("X", "https://github.com/o/x", "MIT", False)]), set())[0] is None
+
+
+def hw_item(title, hardware, lic="MIT", slug=None):
+    return {
+        "title": title,
+        "kind": "software",
+        "code_url": f"https://github.com/o/{slug or title.lower()}",
+        "license": lic,
+        "hardware": hardware,
+    }
+
+
+def test_gpu_item_is_picked():
+    c, _ = pick(result_with([hw_item("G", "gpu")]), set())
+    assert c.hardware == "gpu"
+
+
+def test_infeasible_is_skipped():
+    assert pick(result_with([hw_item("G", "infeasible")]), set()) == (None, NO_ITEM)
+
+
+def test_or_later_and_only_licenses_match():
+    assert normalize_license("GPL-3.0-or-later") == "GPL-3.0"
+    assert normalize_license("LGPL-2.1-only") == "LGPL-2.1"
+    assert normalize_license(" MIT ") == "MIT"
+
+
+def test_new_licenses_allowed():
+    for lic in ("BSD-2-Clause-Patent", "0BSD", "PSF-2.0", "CC0-1.0"):
+        assert pick(result_with([hw_item("X", "cpu", lic)]), set())[0] is not None
+
+
+def test_content_license_rejected():
+    assert pick(result_with([hw_item("X", "cpu", "CC-BY-4.0")]), set())[0] is None
+
+
+def test_old_cpu_demo_maps():
+    assert item_hardware({"cpu_demo": True}) == "cpu"
+    assert item_hardware({"cpu_demo": False}) == "infeasible"
+    assert item_hardware({}) == "infeasible"
+    assert item_hardware({"hardware": "warp"}) == "infeasible"
+    assert item_hardware({"hardware": "gpu+llm"}) == "gpu+llm"
+
+
+def test_cpu_only_allowed_set():
+    result = result_with([hw_item("G", "gpu"), hw_item("C", "cpu")])
+    c, _ = pick(result, set(), HARDWARE_CPU)
+    assert c.rank == 2 and c.hardware == "cpu"
+    assert pick(result, set())[0].rank == 1
+
+
+def test_hardware_is_public():
+    c, _ = pick(result_with([item("X", "https://github.com/o/x", "MIT", True)]), set())
+    assert c.item["hardware"] == "cpu"
+    c, _ = pick(result_with([hw_item("G", "llm")]), set())
+    assert c.item["hardware"] == "llm" and "cpu_demo" not in c.item
 
 
 def test_package_slug():

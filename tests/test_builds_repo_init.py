@@ -95,6 +95,7 @@ def test_init_writes_the_managed_files_and_returns_the_url(icfg, origin):
     assert go(icfg) == "https://github.com/owner/daily"
     assert files(origin) == [
         ".github/workflows/build.yml",
+        ".github/workflows/incoming.yml",
         "README.md",
         "tools/phases/implement.md",
         "tools/phases/plan.md",
@@ -334,3 +335,7 @@ def test_origin_without_main_is_refused(icfg, origin, tmp_path):
     with pytest.raises(ActionsError, match="default branch must be main"):
         go(icfg)
     assert sh("for-each-ref", "--format=%(refname)", cwd=origin).split() == ["refs/heads/master"]
+
+
+def test_incoming_is_managed():
+    assert ".github/workflows/incoming.yml" in [p for p, _ in repo_init.MANAGED]

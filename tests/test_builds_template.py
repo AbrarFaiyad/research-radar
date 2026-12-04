@@ -742,3 +742,75 @@ def test_entity_hidden_active_svg_file_blocks(env, svg):
     (env.work / "x.svg").write_text(svg, encoding="utf-8")
     assert env.run() == 2
     assert not (env.repo / FOLDER).exists()
+
+
+# ---------- incoming workflow ----------
+
+
+def _incoming():
+    return yaml.safe_load((TEMPLATE / "incoming.yml").read_text(encoding="utf-8"))
+
+
+def _incoming_text():
+    return (TEMPLATE / "incoming.yml").read_text(encoding="utf-8")
+
+
+def test_incoming_workflow_has_no_secrets():
+    wf = _incoming()
+    on = wf.get("on", wf.get(True))
+    assert list(on) == ["workflow_dispatch"]  # a push trigger would run from the pushed commit
+    assert set(on["workflow_dispatch"]["inputs"]) == {"folder", "sha"}
+    assert all(on["workflow_dispatch"]["inputs"][k]["required"] for k in ("folder", "sha"))
+    assert "secrets." not in _incoming_text()
+    assert wf["permissions"] == {}
+    assert wf["jobs"]["publish"]["permissions"] == {"contents": "write"}
+    assert list(wf["jobs"]) == ["publish"]
+
+
+def test_incoming_workflow_deletes_branch_always():
+    steps = _incoming()["jobs"]["publish"]["steps"]
+    last = steps[-1]
+    assert last["if"].startswith("always()")
+    assert last["run"] == 'git push origin --delete "incoming/$FOLDER"'
+    push = next(s for s in steps if s.get("name") == "Push")
+    assert push["run"] == "git push" and steps.index(push) < steps.index(last)
+    assert "--force" not in _incoming_text()
+
+
+def test_incoming_workflow_validates_folder():
+    steps = _incoming()["jobs"]["publish"]["steps"]
+    assert steps[0]["name"] == "Validate inputs"
+    build_re = "[0-9]{4}-[0-9]{2}-[0-9]{2}_[a-z0-9-]+_[a-z0-9-]+$"
+    assert build_re in steps[0]["run"] and build_re in (TEMPLATE / "build.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "^[0-9a-f]{40}$" in steps[0]["run"]
+    for step in steps:
+        assert "${{ inputs." not in step.get("run", ""), step.get("run")
+    assert steps[0]["env"] == {"FOLDER": "${{ inputs.folder }}", "SHA": "${{ inputs.sha }}"}
+    assert '--src "$RUNNER_TEMP/in/incoming"' in "".join(s.get("run", "") for s in steps)
+
+
+def test_incoming_workflow_keeps_publish_step_names_and_pins():
+    from radar.builds import actions
+
+    steps = _incoming()["jobs"]["publish"]["steps"]
+    names = [s.get("name") for s in steps]
+    for name in (*actions.NO_OUTPUT_STEPS, "Scan and commit", actions.SCAN_BLOCK_STEP):
+        assert name in names
+    uses = [s["uses"] for s in steps if "uses" in s]
+    assert uses and all(SHA_RE.match(u.split(" ")[0]) for u in uses)
+    pinned = {s["uses"] for s in _steps(_wf()) if "uses" in s}
+    assert set(uses) <= pinned
+
+
+def test_incoming_workflow_fetches_triggering_commit_strictly():
+    steps = _incoming()["jobs"]["publish"]["steps"]
+    dl = next(s for s in steps if s.get("name") == "Download artifact")
+    assert dl["shell"] == "bash"
+    assert dl["run"].startswith("set -euo pipefail")
+    assert 'origin "+refs/heads/incoming/$FOLDER:refs/radar/incoming"' in dl["run"]
+    assert 'rev-parse --verify refs/radar/incoming^{commit})"' in dl["run"]
+    assert 'if [ "$got" != "$SHA" ]' in dl["run"]
+    assert 'git archive "$SHA" incoming' in dl["run"]
+    assert "FETCH_HEAD" not in dl["run"]

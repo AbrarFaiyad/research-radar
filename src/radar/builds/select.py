@@ -26,8 +26,16 @@ OSI_LICENSES = frozenset(
         "Zlib",
         "EPL-2.0",
         "BSL-1.0",
+        "BSD-2-Clause-Patent",
+        "0BSD",
+        "PSF-2.0",
+        "CC0-1.0",
     }
 )
+
+HARDWARE = ("cpu", "gpu", "llm", "gpu+llm", "infeasible")
+HARDWARE_LOCAL = frozenset({"cpu", "gpu", "llm", "gpu+llm"})
+HARDWARE_CPU = frozenset({"cpu"})
 
 # Privacy boundary: only these item keys may ever reach the workflow.
 PUBLIC_KEYS = (
@@ -43,9 +51,10 @@ PUBLIC_KEYS = (
     "limitations",
     "code_url",
     "license",
+    "hardware",
 )
 
-NO_ITEM = "no item with public code, an open license, and a CPU demo"
+NO_ITEM = "no item with public code and an open license that fits this PC"
 MAX_SLUG = 40
 
 
@@ -57,6 +66,7 @@ class Candidate:
     code_url: str
     license: str
     item: dict
+    hardware: str = "cpu"
 
 
 def _slugify(text: str, limit: int = MAX_SLUG) -> str:
@@ -84,25 +94,46 @@ def folder_name(day: str, package: str, task: str) -> str:
     return f"{day}_{_slugify(package) or 'item'}_{_slugify(task) or 'demo'}"
 
 
-def _eligible(item: dict) -> bool:
+def normalize_license(spdx: str) -> str:
+    """Strip whitespace and a trailing -only or -or-later from an SPDX id."""
+    text = str(spdx or "").strip()
+    for suffix in ("-or-later", "-only"):
+        if text.endswith(suffix):
+            return text[: -len(suffix)]
+    return text
+
+
+def item_hardware(item: dict) -> str:
+    """The item's hardware class. Older digests only have cpu_demo: true is cpu, else infeasible."""
+    value = item.get("hardware")
+    if value is None and "cpu_demo" in item:
+        return "cpu" if item["cpu_demo"] is True else "infeasible"
+    return value if value in HARDWARE else "infeasible"
+
+
+def _eligible(item: dict, allowed: frozenset[str] = HARDWARE_LOCAL) -> bool:
     return (
         bool(str(item.get("code_url") or "").strip())
-        and str(item.get("license") or "").strip() in OSI_LICENSES
-        and item.get("cpu_demo") is True
+        and normalize_license(item.get("license")) in OSI_LICENSES
+        and item_hardware(item) in allowed
     )
 
 
-def pick(result: dict, built: set[str]) -> tuple[Candidate | None, str]:
+def pick(
+    result: dict, built: set[str], allowed: frozenset[str] = HARDWARE_LOCAL
+) -> tuple[Candidate | None, str]:
     """First eligible, not yet built item in rank order, or the skip reason."""
     for rank, item in enumerate(result.get("items") or [], start=1):
-        if not isinstance(item, dict) or not _eligible(item):
+        if not isinstance(item, dict) or not _eligible(item, allowed):
             continue
         code_url = str(item["code_url"]).strip()
         title = str(item.get("title") or "")
         package = package_slug(code_url, title)
         if package in built:
             continue
+        hardware = item_hardware(item)
         public = {k: item[k] for k in PUBLIC_KEYS if k in item}
+        public["hardware"] = hardware
         return (
             Candidate(
                 rank=rank,
@@ -111,6 +142,7 @@ def pick(result: dict, built: set[str]) -> tuple[Candidate | None, str]:
                 code_url=code_url,
                 license=str(item["license"]).strip(),
                 item=public,
+                hardware=hardware,
             ),
             "",
         )

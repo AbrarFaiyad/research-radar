@@ -25,9 +25,10 @@ def make_digest(cfg, name="2026-11-19", with_result=True):
     return folder
 
 
-def daily_setup(cfg, monkeypatch, build_fn, *, mode="with_digest", audio_fn=None):
+def daily_setup(cfg, monkeypatch, build_fn, *, mode="with_digest", audio_fn=None, runner="actions"):
     """Fake every stage except the daily wiring; returns the list of stage calls."""
     cfg.builds.enabled = True
+    cfg.builds.runner = runner
     cfg.builds.mode = mode
     cfg.email.enabled = True
     cfg.notebooklm.enabled = audio_fn is not None
@@ -218,8 +219,17 @@ def test_daily_without_new_digest_skips_build_stage(cfg, monkeypatch):
     assert stage["name"] == "build" and stage["skipped"]
 
 
-def build_args(folder=None, retry=False, sync=False, init_repo=False):
-    return SimpleNamespace(folder=folder, retry=retry, sync=sync, init_repo=init_repo)
+def build_args(
+    folder=None, retry=False, sync=False, init_repo=False, image=False, pull_models=False
+):
+    return SimpleNamespace(
+        folder=folder,
+        retry=retry,
+        sync=sync,
+        init_repo=init_repo,
+        image=image,
+        pull_models=pull_models,
+    )
 
 
 def fake_build(record, seen):
@@ -332,6 +342,41 @@ def test_build_init_repo_error_exits_2(cfg, monkeypatch, capsys):
     assert RunLock(cfg).holder() is None
 
 
+def test_build_image_flag(cfg, monkeypatch, capsys):
+    from radar.builds.local import docker
+
+    calls = []
+    monkeypatch.setattr(docker, "build_image", lambda run=None: calls.append("image"))
+    assert cli.cmd_build(cfg, build_args(image=True)) == 0
+    assert calls == ["image"] and "image built" in capsys.readouterr().out
+
+
+def test_build_image_failure_is_a_user_error(cfg, monkeypatch):
+    from radar.builds.local import docker
+
+    def boom(run=None):
+        raise docker.LocalError("could not build the image")
+
+    monkeypatch.setattr(docker, "build_image", boom)
+    with pytest.raises(cli.UserError, match="could not build the image"):
+        cli.cmd_build(cfg, build_args(image=True))
+
+
+def test_build_pull_models_flag(cfg, monkeypatch, capsys):
+    from radar.builds.local import llm
+
+    calls = []
+    monkeypatch.setattr(llm, "ensure_demo_models", lambda c, http=None, run=None: calls.append(c))
+    assert cli.cmd_build(cfg, build_args(pull_models=True)) == 0
+    assert calls == [cfg] and "demo models ready" in capsys.readouterr().out
+
+
+def test_parser_has_image_and_pull_models():
+    p = cli.build_parser()
+    assert p.parse_args(["build", "--image"]).image
+    assert p.parse_args(["build", "--pull-models"]).pull_models
+
+
 def test_parser_has_sync_and_init_repo_but_not_prepare():
     args = cli.build_parser().parse_args(["build", "--sync"])
     assert args.sync and not args.init_repo
@@ -343,6 +388,7 @@ def test_parser_has_sync_and_init_repo_but_not_prepare():
 def test_builds_key_goes_to_the_repo_secret(cfg, monkeypatch):
     from radar.builds import repo_init
 
+    cfg.builds.runner = "actions"
     stored = []
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: stored.append(key))
     monkeypatch.setattr("getpass.getpass", lambda prompt="": f"  {KEY}" + chr(10) + " ")
@@ -357,6 +403,8 @@ def test_builds_key_goes_to_the_repo_secret(cfg, monkeypatch):
 def test_builds_key_error_is_a_user_error_without_the_key(cfg, monkeypatch):
     from radar.builds import repo_init
     from radar.builds.actions import ActionsError
+
+    cfg.builds.runner = "actions"
 
     def refuse(cfg_, key):
         raise ActionsError("could not store the secret")
@@ -394,7 +442,8 @@ def test_job_actions():
     assert jobs.ACTIONS["build-retry"] == ["build", "--retry"]
     assert jobs.ACTIONS["build-sync"] == ["build", "--sync"]
     assert jobs.ACTIONS["build-init-repo"] == ["build", "--init-repo"]
-    assert "build-image" not in jobs.ACTIONS
+    assert jobs.ACTIONS["build-image"] == ["build", "--image"]
+    assert jobs.ACTIONS["pull-demo-models"] == ["build", "--pull-models"]
 
 
 def test_separate_time_format(tmp_path):
@@ -594,8 +643,115 @@ def test_daily_in_separate_mode_syncs(cfg, monkeypatch):
 def test_builds_key_prompt_mentions_the_setup_token_command(cfg, monkeypatch, capsys):
     from radar.builds import repo_init
 
+    cfg.builds.runner = "actions"
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: None)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": f"{KEY}")
     assert cli.cmd_builds_key(cfg, SimpleNamespace()) == 0
     out = capsys.readouterr().out
     assert "claude setup-token" in out and "CLAUDE_CODE_OAUTH_TOKEN" in out and KEY not in out
+
+
+@pytest.mark.parametrize(("runner", "stores_locally"), [("local", True), ("actions", False)])
+def test_builds_key_goes_to_the_runner_store(cfg, monkeypatch, capsys, runner, stores_locally):
+    from radar.builds import repo_init, token
+
+    cfg.builds.runner = runner
+    local, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda value: local.append(value))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: secrets.append(key))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": KEY)
+    assert cli.cmd_builds_key(cfg, SimpleNamespace()) == 0
+    assert local == ([KEY] if stores_locally else [])
+    assert secrets == ([] if stores_locally else [KEY])
+    out = capsys.readouterr().out
+    assert KEY not in out
+    if stores_locally:
+        assert "Saved in Windows Credential Manager." in out
+
+
+def test_builds_key_local_keyring_error_is_a_user_error_without_the_key(cfg, monkeypatch):
+    from radar.builds import repo_init, token
+
+    cfg.builds.runner = "local"
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: pytest.fail("repo secret"))
+
+    def boom(value):
+        raise RuntimeError("keyring broke on " + value)
+
+    monkeypatch.setattr(token, "set_token", boom)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": KEY)
+    with pytest.raises(cli.UserError, match="could not store the token") as err:
+        cli.cmd_builds_key(cfg, SimpleNamespace())
+    assert KEY not in str(err.value)
+
+
+def test_daily_run_continues_when_build_skips(cfg, monkeypatch):
+    """A local build day with Docker down: the real run_build skips, the email still goes."""
+    real_run_build = run_mod.run_build
+    item = {
+        "title": "MACE LoRA finetune",
+        "code_url": "https://github.com/ACEsuit/mace",
+        "license": "MIT",
+        "hardware": "gpu",
+    }
+
+    def never(*a, **k):
+        raise AssertionError("no local step may run after the Docker check")
+
+    local = SimpleNamespace(
+        available=lambda: False,
+        image_present=never,
+        get_token=never,
+        model_present=never,
+        run_local=never,
+        prepare_kit=never,
+        push_incoming=never,
+        wait_publish=never,
+        remove_leftovers=never,
+    )
+
+    def build(cfg_, folder, result, **kw):
+        return real_run_build(cfg_, folder, {"items": [item]}, local=local, **kw)
+
+    calls = daily_setup(cfg, monkeypatch, build, runner="local")
+    cfg.builds.repo = "owner/daily"
+    monkeypatch.setattr(run_mod, "_committed_profile", lambda root: ("# profile\n", ""))
+    assert cli.cmd_daily(cfg, SimpleNamespace()) == 0
+    assert calls == ["scan", "digest", "email"]
+    run = latest_run(cfg)
+    stage = run["stages"][2]
+    assert stage["name"] == "build" and stage["skipped"] and stage["optional"]
+    assert run["stages"][3]["name"] == "email" and run["stages"][3]["ok"]
+    marker = json.loads((cfg.digests_dir / "2026-11-19" / "build.json").read_text("utf-8"))
+    assert (marker["status"], marker["reason"]) == ("skipped", "Docker is not running")
+
+
+def test_local_build_wait_covers_the_whole_local_build(cfg):
+    cfg.builds.runner = "local"
+    cfg.builds.time_limit_min = 90
+    cfg.builds.poll_min = 5
+    assert cli._build_budget_min(cfg) >= 90 + 20 + 10
+    cfg.builds.runner = "actions"
+    assert cli._build_budget_min(cfg) == 5 + cli.BUILD_SETUP_MIN
+
+
+def test_daily_waits_the_local_budget(cfg, monkeypatch):
+    """A local build still going past the local budget: the stage reports it unfinished."""
+    release = threading.Event()
+
+    def build(cfg_, folder, result, **kw):
+        release.wait(10)
+        return BuildRecord(day="d", status="published")
+
+    daily_setup(cfg, monkeypatch, build, runner="local")
+    cfg.builds.poll_min = 10_000  # the Actions wait must not be used on a local day
+    seen = []
+    real = cli._build_budget_min
+    monkeypatch.setattr(cli, "_build_budget_min", lambda c: seen.append(real(c)) or 0.001)
+    try:
+        cli.cmd_daily(cfg, SimpleNamespace())
+    finally:
+        release.set()
+    assert seen == [cfg.builds.time_limit_min + 20 + 10]
+    stage = latest_run(cfg)["stages"][2]
+    assert not stage["ok"] and "build did not finish" in stage["error"]

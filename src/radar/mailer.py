@@ -94,7 +94,8 @@ def _build_line(digest_folder: Path, repo: str = "") -> str:
         if status == "building":
             run_id = data.get("run_id")
             if (
-                isinstance(run_id, int)
+                data.get("runner", "actions") == "actions"  # a local build has no run page yet
+                and isinstance(run_id, int)
                 and not isinstance(run_id, bool)
                 and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
             ):

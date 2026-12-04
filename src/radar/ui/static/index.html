@@ -310,6 +310,7 @@ textarea.mid { min-height: 380px; }
   <div class="row" style="margin-bottom:12px">
     <button class="btn" id="p-init">Set up podcasts repo</button>
     <span class="muted">Publishes each day's podcast as a release in your public podcasts repo. Turn it on in Settings first.</span>
+    <button class="btn" id="g-rebuild" title="Rebuild the knowledge map of covered works from every digest folder">Rebuild map</button>
   </div>
   <div class="split">
     <div class="dlist" id="d-list"><p class="muted">Loading…</p></div>
@@ -321,12 +322,15 @@ textarea.mid { min-height: 380px; }
     <button class="btn primary" id="b-now">Build now</button>
     <button class="btn" id="b-sync">Sync</button>
     <button class="btn" id="b-init">Set up repo</button>
+    <button class="btn" id="b-image">Build image</button>
+    <button class="btn" id="b-models">Pull models</button>
     <span class="muted" id="b-job">Builds the latest digest's best package. Turn builds on in Settings first.</span>
+    <span class="muted" id="b-phase"></span>
   </div>
   <div class="card" style="margin-bottom:16px" id="build-key-card">
     <h2>Claude subscription token</h2>
-    <p class="muted" style="margin-top:0">Daily builds run on your Claude subscription and count against its usage limits. The token is stored as the encrypted secret <code>CLAUDE_CODE_OAUTH_TOKEN</code> in your daily-builds repo, never on this PC, and is never shown again. Saving a new token replaces the old one. The build job can read it, and it gives access to your subscription until you revoke it in your Claude account, so revoke it if anything looks wrong.</p>
-    <div class="field"><label for="b-key">Claude subscription token <div class="help">run <code>claude setup-token</code> on your PC and paste the token; it is stored only as the repo secret</div></label><input id="b-key" type="password" autocomplete="off" class="wide"></div>
+    <p class="muted" style="margin-top:0" id="b-key-text"></p>
+    <div class="field"><label for="b-key">Claude subscription token <div class="help" id="b-key-help"></div></label><input id="b-key" type="password" autocomplete="off" class="wide"></div>
     <div class="row" style="margin-top:8px"><button class="btn primary" id="b-key-save">Save token</button></div>
   </div>
   <table><thead><tr><th>Date</th><th>Package</th><th>Task</th><th>Status</th><th>Link</th></tr></thead>
@@ -393,7 +397,8 @@ async function loadNext() {
 }
 const FIX_LABEL = {"setup-config": "Create", "setup-model": "Download model", "setup-chromium": "Install",
   "setup-codex": "Install", "login": "Sign in", "notebooklm-login": "Sign in", "email-password": "Set up",
-  "schedule": "Set time", "onboard": "Start", "builds-key": "Add token", "build-init-repo": "Set up repo", "podcast-init-repo": "Set up repo"};
+  "schedule": "Set time", "onboard": "Start", "builds-key": "Add token", "build-init-repo": "Set up repo", "podcast-init-repo": "Set up repo",
+  "build-image": "Build image", "pull-demo-models": "Pull models"};
 function fixButton(c) {
   if (c.ok || !c.action) return "<span></span>";
   if (/^https:/.test(c.action)) return `<a class="btn" href="${esc(c.action)}" target="_blank" rel="noopener">Open</a>`;
@@ -417,7 +422,8 @@ function runFix(action) {
 }
 $$(".recheck").forEach(b => b.onclick = loadChecks);
 
-let logNext = 0, polling = null, lastJob = null;
+let logNext = 0, polling = null, lastJob = null, buildPhase = "";
+function showPhase() { const el = $("#b-phase"); if (el) el.textContent = buildPhase ? `Phase: ${buildPhase}` : ""; }
 const jobDone = [];  // callbacks(job) run when a job finishes
 async function pollLog() {
   const d = await api(`/api/jobs/log?since=${logNext}`);
@@ -425,6 +431,9 @@ async function pollLog() {
     pre.textContent += d.lines.join("\n") + "\n"; if (atEnd) pre.scrollTop = pre.scrollHeight; });
   logNext = d.next;
   const j = d.job; const running = j && j.running;
+  d.lines.forEach(l => { if (l.startsWith("builds: phase ")) buildPhase = l.slice("builds: phase ".length).trim(); });
+  if (!running) buildPhase = "";
+  showPhase();
   $("#pill").textContent = running ? `${j.action} running` : "idle"; $("#pill").className = "pill" + (running ? " run" : "");
   $("#cancel").disabled = !running;
   $$("[data-run]").forEach(b => b.disabled = !!running);
@@ -436,7 +445,7 @@ async function pollLog() {
   return running;
 }
 async function startJob(body) {
-  try { await api("/api/jobs", body); $$(".joblog").forEach(p => p.textContent = ""); logNext = 0;
+  try { await api("/api/jobs", body); $$(".joblog").forEach(p => p.textContent = ""); logNext = 0; buildPhase = "";
     const here = $("section.tab.active").id;
     toast(here === "dash" || body.action.startsWith("onboard") ? `Started ${body.action}` : `Started ${body.action}; the log is on the Dashboard`);
     if (!polling) polling = setInterval(pollLog, 1000); pollLog(); return true; }
@@ -490,7 +499,7 @@ async function loadSettings() {
   const d = await api("/api/settings"); schema = d.schema;
   const bySec = {}; schema.forEach(f => (bySec[f.section] ||= []).push(f));
   const LABELS = {profile: "Reader", scan: "Feed scan", browser: "Agent browser", llm: "Local model",
-    digest: "Codex digest", notebooklm: "NotebookLM podcast", email: "Daily email", builds: "Daily builds", podcasts: "Podcast publishing"};
+    digest: "Codex digest", notebooklm: "NotebookLM podcast", email: "Daily email", builds: "Daily builds", podcasts: "Podcast publishing", knowledge: "Knowledge map"};
   const fieldRow = f => {
     const v = d.values[f.id]; let input;
     if (f.kind === "bool") input = `<input type="checkbox" name="${f.id}" ${v ? "checked" : ""}>`;
@@ -501,7 +510,7 @@ async function loadSettings() {
     return `<div class="field"><label for="${f.id}">${esc(f.label)}${f.help ? `<div class="help">${esc(f.help)}</div>` : ""}</label><div>${input}<div class="err" data-err="${f.id}"></div></div></div>`;
   };
   // secrets are never part of config.toml; these rows open the card that stores each one
-  const SECRETS = {builds: ["Claude subscription token", "Stored as a secret in your daily-builds repo", "builds-key", "Set token"],
+  const SECRETS = {builds: ["Claude subscription token", d.values["builds.runner"] === "actions" ? "Stored as a secret in your daily-builds repo" : "Stored in Windows Credential Manager", "builds-key", "Set token"],
     email: ["Email app password", "Stored in Windows Credential Manager", "email-password", "Set password"]};
   const secretRow = sec => { const s = SECRETS[sec]; if (!s) return "";
     return `<div class="field"><label>${esc(s[0])}<div class="help">${esc(s[1])}</div></label><div><button type="button" class="btn" data-fix="${s[2]}">${esc(s[3])}</button></div></div>`; };
@@ -590,10 +599,21 @@ async function showDigest(name, meta, btn) {
   $$("[data-dact]").forEach(b => b.onclick = () => startJob({action: b.dataset.dact, folder: name, ...(b.dataset.replace ? {replace: true} : {})}));
 }
 
+$("#g-rebuild").onclick = () => startJob({action: "graph-rebuild"});
 $("#p-init").onclick = async () => { if (await startJob({action: "podcast-init-repo"})) loadChecks(); };
 jobDone.push(j => { if (j.action.startsWith("podcast")) { if ($("#digests").classList.contains("active")) loadDigests(); loadChecks(); } });
 
 // ---- daily builds
+const KEY_CARD = {
+  local: {text: "Daily builds run on your Claude subscription and count against its usage limits. The token is stored in Windows Credential Manager on this PC and is never shown again. Saving a new token replaces the old one. Build code from public repos runs in the same container as the token, so it can read it. You can revoke the token any time in your Claude account.",
+    help: "run <code>claude setup-token</code> on your PC and paste the token; it is stored only in Windows Credential Manager"},
+  actions: {text: "Daily builds run on your Claude subscription and count against its usage limits. The token is stored as the encrypted secret <code>CLAUDE_CODE_OAUTH_TOKEN</code> in your daily-builds repo, never on this PC, and is never shown again. Saving a new token replaces the old one. The build job can read it. You can revoke the token any time in your Claude account.",
+    help: "run <code>claude setup-token</code> on your PC and paste the token; it is stored only as the repo secret"}};
+function renderKeyCard(runner) {
+  const c = KEY_CARD[runner === "actions" ? "actions" : "local"];
+  $("#b-key-text").innerHTML = c.text; $("#b-key-help").innerHTML = c.help;
+}
+renderKeyCard("local");
 const BUILD_STATUS = {published: "published", did_not_run: "did not run", blocked: "blocked", failed: "failed", skipped: "skipped", building: "building"};
 const taskOf = b => (b.folder || "").split("_")[2] || "";
 const IDLE_BUILD = "Builds the latest digest's best package. Turn builds on in Settings first.";
@@ -603,8 +623,14 @@ const buildLinks = b => [
   GH.test(b.run_url || "") ? `<a href="${esc(b.run_url)}" target="_blank" rel="noopener noreferrer">run</a>` : ""].filter(Boolean).join(" · ");
 async function loadBuilds() {
   const d = await api("/api/builds");
+  const actions = d.runner === "actions";
+  renderKeyCard(d.runner);
   $("#b-job").textContent = d.job ? `Running ${d.job.action} since ${new Date(d.job.started * 1000).toLocaleTimeString()}…` : IDLE_BUILD;
-  $("#b-now").disabled = $("#b-sync").disabled = $("#b-init").disabled = !!d.job;
+  // a running panel job shows its own phase line (pollLog); otherwise show the building record's
+  const live = d.builds.find(b => b.status === "building" && b.phase);
+  if (!d.job) $("#b-phase").textContent = live ? `Phase: ${live.phase}` : "";  // textContent: no HTML
+  $("#b-now").disabled = $("#b-sync").disabled = $("#b-init").disabled = $("#b-image").disabled = $("#b-models").disabled = !!d.job;
+  $("#b-image").hidden = $("#b-models").hidden = actions;
   $("#b-body").innerHTML = d.builds.length ? d.builds.map(b => `<tr class="pick" data-bday="${esc(b.day)}"><td>${esc(b.day)}</td><td>${esc(b.package)}</td>
     <td>${esc(taskOf(b))}</td><td><span class="badge ${esc(b.status)}">${esc(BUILD_STATUS[b.status] || b.status)}</span></td>
     <td>${buildLinks(b)}</td></tr>`).join("")
@@ -619,13 +645,15 @@ async function showBuild(day, row) {
       <span class="badge ${esc(r.status)}">${esc(BUILD_STATUS[r.status] || r.status)}</span>
       ${!["published", "building"].includes(r.status) && d.digest ? `<button class="btn" id="b-retry">Retry</button>` : ""}</div>
     ${r.reason ? `<p class="${r.status === "did_not_run" || r.status === "skipped" ? "warn" : "bad"}">${esc(r.reason)}</p>` : ""}
-    ${r.status === "building" ? `<p class="muted">Still running on GitHub. Press Sync to collect the result.</p>` : ""}
+    ${r.status === "building" ? `<p class="muted">${r.runner === "local" ? (r.run_id ? "Publishing; press Sync to collect the result." : "Building on this PC.") : "Still running on GitHub. Press Sync to collect the result."}</p>` : ""}
     <p class="muted">The notebook, README and outputs live on GitHub, not on this PC. ${buildLinks(r) || "No link yet."}</p>`;
   $("#b-retry")?.addEventListener("click", () => startJob({action: "build-retry", folder: d.digest}));
 }
 $("#b-now").onclick = async () => { if (await startJob({action: "build"})) loadBuilds(); };
 $("#b-sync").onclick = async () => { if (await startJob({action: "build-sync"})) loadBuilds(); };
 $("#b-init").onclick = async () => { if (await startJob({action: "build-init-repo"})) loadBuilds(); };
+$("#b-image").onclick = async () => { if (await startJob({action: "build-image"})) loadBuilds(); };
+$("#b-models").onclick = async () => { if (await startJob({action: "pull-demo-models"})) loadBuilds(); };
 jobDone.push(j => { if (j.action.startsWith("build")) { loadBuilds(); loadChecks(); } });
 $("#b-key-save").onclick = async () => {
   const el = $("#b-key"); if (!el.value.trim()) return toast("Paste the token first");

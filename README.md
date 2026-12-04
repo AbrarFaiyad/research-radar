@@ -242,9 +242,10 @@ You never need the command line after installing; every command here is a button
 | `radar podcast [folder] --publish` | Publish a digest's episode as a release in the podcasts repo. A day that was skipped or failed can be retried | Digests, Publish podcast |
 | `radar podcast --init-repo` | Create the public podcasts repo and its README if missing | Digests, Set up podcasts repo |
 | `radar email [folder] [--test]` | Email a digest, or a short test message | Digests and Setup |
+| `radar graph [--rebuild]` | Show the knowledge map's size, or rebuild it from every digest folder | Digests, Rebuild map |
 | `radar daily` | Scan, digest, build (when enabled), and email as isolated stages, with a run record | Dashboard, Full daily run |
-| `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once | Daily builds, Build now, Retry, Sync, Set up repo |
-| `radar builds-key` | Store the Claude subscription token as the `CLAUDE_CODE_OAUTH_TOKEN` secret of the daily-builds repo (hidden prompt). Create the token with `claude setup-token` | Setup, Claude subscription token (daily builds) |
+| `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once. `--image` builds the local Docker image. `--pull-models` pulls the local demo models | Daily builds, Build now, Retry, Sync, Set up repo, Build image, Pull models |
+| `radar builds-key` | Store the Claude subscription token (hidden prompt). With the local runner, the command stores the token in Windows Credential Manager. With the actions runner, it stores the token as the `CLAUDE_CODE_OAUTH_TOKEN` secret of the daily-builds repo. Create the token with `claude setup-token` | Setup, Claude subscription token (daily builds) |
 | `radar queue [mark <url> sent]` | Export the connection queue or mark a person | Connection queue |
 | `radar status` | Database counts, queue size, latest digest, last run | Dashboard |
 | `radar demo` | Classify synthetic posts into `data/demo/` with the local model | Setup, Offline demo |
@@ -331,9 +332,9 @@ A day that was skipped or failed can be published again with **Publish podcast**
 
 ## Daily builds
 
-Reading about a package is not the same as using it. Once a day, Research Radar picks one open-source item from the digest. Claude then builds a very small, complete demo notebook with it. The build uses your Claude subscription in three passes: Sonnet plans, Haiku implements, and Sonnet reviews. Each pass uses the latest model of its family. The notebook is a learning kit that shows what the package is for and how to go from a blank folder to a result.
+Reading about a package is not the same as using it. Once a day, Research Radar picks one open-source item from the digest. Claude then builds a very small, complete demo notebook with it. The build uses your Claude subscription in three passes. On this PC (the local runner), Haiku plans and implements, and Sonnet reviews. On GitHub Actions, Sonnet plans, Haiku implements, and Sonnet reviews. Each pass uses the latest model of its family. The notebook is a learning kit that shows what the package is for and how to go from a blank folder to a result.
 
-The build runs on GitHub Actions, not on your PC. Nothing is installed locally. Builds are published to one public GitHub repo. The feature is off by default.
+By default the build runs in a Docker container on your PC. It can instead run on GitHub Actions, which installs nothing locally. The sections below describe the GitHub Actions flow unless they say local. Builds are published to one public GitHub repo. The feature is off by default.
 
 ### What a build contains
 
@@ -361,18 +362,19 @@ By default, the build starts as soon as Codex finishes the digest. It runs along
 
 In Settings you can instead run builds on their own schedule, at a time you choose. That build uses the latest finished digest of the day and skips if there is none. If the daily run is still going at that time, the build waits for it for up to two hours.
 
-The build takes the highest-ranked digest item that has a code link, an OSI-approved license, and a demo that runs on a CPU in about 10 minutes. It skips packages it has already built. If no item qualifies, the day is recorded as skipped.
+The build takes the highest-ranked digest item that has a code link and an open-source license, and whose hardware needs fit the runner. The local runner can build CPU, GPU (up to 16 GB) and LLM items; GitHub Actions builds CPU items only. It skips packages it has already built. If no item qualifies, the day is recorded as skipped.
 
 ### Safety model
 
 No personal information may leave your computer through a build. The rules are:
 
-- Only public data is sent. GitHub receives the selected item's public fields, the field profile as last committed to this repository, the build instructions, and the folder name. That profile is the committed profile in this repository (push it to make it public), so nothing beyond it is exposed. Before it sends anything, your computer checks the rendered prompt for your email addresses, user name, host name, home folder, local paths, and key patterns. If it finds one, the build is skipped. The runner has no list of your personal details, so this check cannot happen there. The wizard and the Field profile tab change the working copy, so a build skips while `config/field_profile.md` has uncommitted changes. The database, queue, connections, CV, settings, email details, and browser profiles stay on your PC. The runner never sees them.
-- The build job is untrusted. It has a read-only token, so a malicious package cannot push to the repo or change the workflow.
-- The build job can read the subscription token. The token gives access to your Claude subscription until you revoke it in your Claude account. Builds count against your subscription usage limits, and there is no spend cap. Revoke the token if anything looks wrong, and use it for nothing else.
-- Runners have open internet. There is no allowlist, so build code can send data anywhere. That matters little because nothing personal is on the runner. The token is the one secret it holds.
-- The publish job never receives the subscription token and never runs build output. A check in the build job looks for the token in the output, and the build is not published if it finds it.
-- The Actions logs of a public repo are public. They hold the step output and do not print the prompt. Masking hides only the exact secret text, so a logs page is not a safe place for the token. The Claude output of each pass goes to a file that is not uploaded.
+- Only public data is sent (actions runner). GitHub receives the selected item's public fields, the field profile as last committed to this repository, the build instructions, and the folder name. That profile is the committed profile in this repository (push it to make it public), so nothing beyond it is exposed. Before it sends anything, your computer checks the rendered prompt for your email addresses, user name, host name, home folder, local paths, and key patterns. If it finds one, the build is skipped. The runner has no list of your personal details, so this check cannot happen there. The wizard and the Field profile tab change the working copy, so a build skips while `config/field_profile.md` has uncommitted changes. The database, queue, connections, CV, settings, email details, and browser profiles stay on your PC. The runner never sees them.
+- Actions runner: the build job is untrusted. It has a read-only token, so a malicious package cannot push to the repo or change the workflow.
+- Actions runner: the build job can read the subscription token. The token gives access to your Claude subscription until you revoke it in your Claude account. Builds count against your subscription usage limits, and there is no spend cap. Revoke the token if anything looks wrong, and use it for nothing else.
+- Actions runner: Runners have open internet. There is no allowlist, so build code can send data anywhere. That matters little because nothing personal is on the runner. The token is the one secret it holds.
+- Actions runner: the publish job never receives the subscription token and never runs build output. A check in the build job looks for the token in the output, and the build is not published if it finds it.
+- Actions runner: the Actions logs of a public repo are public. They hold the step output and do not print the prompt. Masking hides only the exact secret text, so a logs page is not a safe place for the token. The Claude output of each pass goes to a file that is not uploaded.
+- Local runner: the container sees only an empty scratch folder, never your files, and build code shares the container with the subscription token, so it can read it. Revoke the token in your Claude account if anything looks wrong.
 - Before any commit, every file is scanned for key patterns, local paths such as `C:\Users\<name>`, and files over the size limit (5 MB per file, 20 MB per build). If anything is found, the build is blocked and not published. Only PNG and SVG images are allowed.
 - Commits are made by `github-actions[bot]`, so they carry no name, email, or time zone of yours.
 - A build whose notebook did not run is still published. Its notebook opens with a "did not run" banner, and the index says so.
@@ -380,7 +382,21 @@ No personal information may leave your computer through a build. The rules are:
 
 The scan has limits. It cannot detect data deliberately hidden in image pixels. The real protection is that the runner never holds anything personal. A person does not review a build before it is published.
 
-### Set up daily builds
+### Set up daily builds (local runner)
+
+`runner = "local"` is the default under `[builds]`. The build runs in a Docker container on this PC, and the demo's LLM calls go to Ollama on this PC. Claude runs inside the container with your subscription token. Build code from public repos shares that container with the token. You can revoke the token any time in your Claude account.
+
+1. Install WSL2. In an admin terminal run `wsl --install`, then reboot. WSL2 gives Docker about half of your RAM by default. Raise it with `memory=24GB` under `[wsl2]` in `%UserProfile%\.wslconfig`, or lower Container memory in Settings.
+2. Install Docker Desktop and start it.
+3. In the panel, open the Daily builds tab. Press **Build image**, then **Pull models**. Both can take a while.
+4. The local runner still publishes to a public GitHub repo, so you need one with `main` as its default branch, `gh` signed in with the `workflow` scope (`gh auth refresh -s workflow`), and the repo, git name, and GitHub noreply email entered in Settings. Then, on the Daily builds tab, run `claude setup-token` on your PC, paste the token into Claude subscription token, and press **Save token**. It goes into Windows Credential Manager. Press **Set up repo** to write the publish workflow into the repo.
+5. In Settings, turn Daily builds on.
+
+The Setup tab checklist shows WSL2, Docker Desktop, the GPU, the image, the demo models, and the token, each with a fix button. While a build runs, the Daily builds tab shows its phase: plan, implement, review, final run, or publish.
+
+### Set up daily builds (GitHub Actions runner)
+
+Set `runner = "actions"` under `[builds]` to build on GitHub instead. The steps are:
 
 1. Create a public GitHub repo with `main` as its default branch, for example `daily-builds`.
 2. Sign in with the GitHub CLI and add the `workflow` scope: `gh auth refresh -s workflow`.
@@ -391,6 +407,12 @@ The scan has limits. It cannot detect data deliberately hidden in image pixels. 
 The checklist on the Setup tab shows each step as a check with a fix button. The Daily builds tab lists every build with its status and a link to its folder on GitHub, where the notebook and outputs are. It also has Build now, Sync, and Retry buttons.
 
 Build records and history stay on your PC, outside this repository, in `%LOCALAPPDATA%\ResearchRadar\builds` on Windows and `~/.local/share/research-radar/builds` elsewhere. They hold only the day, status, package, folder, and links. Set `work_dir` under `[builds]` to use another folder.
+
+## Knowledge map
+
+The radar remembers every work it has covered. Each digest adds its kept items to `data/knowledge_graph.json`, and writes what it added to `graph_delta.json` in the digest folder. Before Codex runs, the map tells it what was already covered, so repeats are dropped and follow-ups are labeled "Update on".
+
+The map holds only public fields: titles, links, topics, and dates. If the file is unreadable, the digest still runs and the map is left alone. To rebuild it from the digest folders, press Rebuild map on the Digests tab or run `radar graph --rebuild`. Turn it off with `enabled = false` under `[knowledge]` in Settings.
 
 ## Customizing the field
 

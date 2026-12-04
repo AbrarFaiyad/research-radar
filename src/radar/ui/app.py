@@ -33,7 +33,14 @@ from .jobs import ACTIONS, JobBusy, JobRunner
 
 _DIGEST_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}(-\d+)?$")
 _PROFILE_MAX = 50_000
-_BUILD_ACTIONS = ("build", "build-retry", "build-sync", "build-init-repo")
+_BUILD_ACTIONS = (
+    "build",
+    "build-retry",
+    "build-sync",
+    "build-init-repo",
+    "build-image",
+    "pull-demo-models",
+)
 _KEY_MIN = 20
 _GITHUB = "https://github.com/"
 
@@ -461,10 +468,11 @@ def create_app(
                 out.append({**rec, **build_links(rec)})
         job = runner.current
         running = job.summary() if job and job.running and job.action in _BUILD_ACTIONS else None
-        return {"builds": out, "job": running}
+        return {"builds": out, "job": running, "runner": fresh().builds.runner}
 
     @app.post("/api/builds/key")
     def builds_key(payload: dict = Body(...)) -> dict:
+        from ..builds import token
         from ..builds.actions import ActionsError
         from ..builds.repo_init import set_secret
 
@@ -474,10 +482,19 @@ def create_app(
                 400,
                 f"that does not look like a Claude subscription token (under {_KEY_MIN} characters)",
             )
-        try:
-            set_secret(fresh(), key)
-        except ActionsError as e:
-            raise HTTPException(400, str(e)) from None
+        conf = fresh()
+        if conf.builds.runner == "actions":
+            try:
+                set_secret(conf, key)
+            except ActionsError as e:
+                raise HTTPException(400, str(e)) from None
+        else:
+            try:
+                token.set_token(key)
+            except Exception:  # noqa: BLE001 - keyring errors may quote the value
+                raise HTTPException(
+                    400, "could not store the token in Credential Manager"
+                ) from None
         return {"saved": True}
 
     @app.get("/api/builds/{day}")

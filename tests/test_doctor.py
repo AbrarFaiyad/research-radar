@@ -82,7 +82,14 @@ def _builds_probes(tmp_path, **kw):
         "repo_visibility": lambda repo: "PUBLIC",
         "gh_scopes": lambda: {"repo", "workflow"},
         "workflow_installed": lambda repo: True,
+        "incoming_installed": lambda repo: True,
         "secret_names": lambda repo: {"CLAUDE_CODE_OAUTH_TOKEN"},
+        "wsl_installed": lambda: True,
+        "docker_up": lambda: True,
+        "image_present": lambda: True,
+        "gpu_visible": lambda: True,
+        "demo_models": lambda cfg: True,
+        "token_stored": lambda: True,
     }
     base.update(kw)
     return _probes(tmp_path, **base)
@@ -93,11 +100,120 @@ def test_builds_checks_absent_when_disabled(cfg, tmp_path):
     assert "daily-builds repo" not in checks
 
 
-def test_no_docker_checks_remain(cfg, tmp_path):
-    cfg.builds.enabled, cfg.builds.repo = True, "someone/daily-builds"
-    checks = _by_name(run_checks(cfg, _builds_probes(tmp_path)))
-    for name in ("WSL2", "Docker", "build image"):
-        assert name not in checks
+LOCAL_ROWS = [
+    "WSL2 installed",
+    "Docker Desktop running",
+    "GPU visible in containers",
+    "Build image",
+    "Demo models",
+    "Claude token stored",
+]
+
+
+def test_local_checks_rows(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    checks = run_checks(cfg, _builds_probes(tmp_path))
+    names = [c.name for c in checks]
+    start = names.index("workflow installed") + 1
+    assert names[start : start + len(LOCAL_ROWS)] == LOCAL_ROWS
+    assert "Claude subscription token secret" not in names
+    by = _by_name(checks)
+    assert all(by[n].ok for n in LOCAL_ROWS)
+    assert by["Build image"].action == "build-image"
+    assert by["Demo models"].action == "pull-demo-models"
+    assert by["Claude token stored"].action == "builds-key"
+    assert by["WSL2 installed"].action == "https://learn.microsoft.com/windows/wsl/install"
+    assert by["Docker Desktop running"].action == "https://www.docker.com/products/docker-desktop/"
+    assert by["GPU visible in containers"].action == ""
+
+
+def test_local_checks_go_red_and_skip_dependent_probes(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    calls = []
+    probes = _builds_probes(
+        tmp_path,
+        wsl_installed=lambda: False,
+        docker_up=lambda: False,
+        image_present=lambda: calls.append("image") or True,
+        gpu_visible=lambda: calls.append("gpu") or True,
+        demo_models=lambda c: False,
+        token_stored=lambda: False,
+    )
+    by = _by_name(run_checks(cfg, probes))
+    assert not any(by[n].ok for n in LOCAL_ROWS)
+    assert calls == []  # no image or GPU probe while docker is down
+    assert by["GPU visible in containers"].detail == "needs the build image first"
+
+
+def test_gpu_detail_carries_the_driver_advice(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, gpu_visible=lambda: False)))
+    assert "update the NVIDIA driver" in by["GPU visible in containers"].detail
+
+
+def test_probes_that_raise_report_not_ok(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+
+    def boom(*a):
+        raise RuntimeError("keyring broke")
+
+    probes = _builds_probes(
+        tmp_path,
+        wsl_installed=boom,
+        docker_up=boom,
+        demo_models=boom,
+        token_stored=boom,
+    )
+    by = _by_name(run_checks(cfg, probes))
+    assert not any(by[n].ok for n in LOCAL_ROWS)
+    probes = _builds_probes(tmp_path, gpu_visible=boom, image_present=boom)
+    by = _by_name(run_checks(cfg, probes))
+    assert not by["Build image"].ok and not by["GPU visible in containers"].ok
+
+
+def test_build_rows_show_before_builds_are_on(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = False, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, wsl_installed=lambda: False)))
+    assert all(n in by for n in LOCAL_ROWS) and "daily-builds repo" in by
+    assert not by["WSL2 installed"].ok and not by["WSL2 installed"].required
+    assert not any(by[n].required for n in LOCAL_ROWS)
+    cfg.builds.enabled = True
+    assert _by_name(run_checks(cfg, _builds_probes(tmp_path)))["WSL2 installed"].required
+
+
+def test_no_build_rows_without_repo_when_disabled(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo = False, ""
+    assert not set(LOCAL_ROWS) & set(_by_name(run_checks(cfg, _builds_probes(tmp_path))))
+
+
+def test_actions_runner_keeps_secret_row(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "actions"
+    names = [c.name for c in run_checks(cfg, _builds_probes(tmp_path))]
+    assert "Claude subscription token secret" in names
+    assert not set(LOCAL_ROWS) & set(names)
+    secret = _by_name(run_checks(cfg, _builds_probes(tmp_path)))["Claude subscription token secret"]
+    assert "Daily builds tab" in secret.fix
+
+
+def test_wsl_probe_uses_argv_and_allowlisted_env(monkeypatch):
+    from types import SimpleNamespace
+
+    from radar import doctor
+
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(argv=argv, **kw)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(doctor.os, "name", "nt")
+    monkeypatch.setattr(doctor.subprocess, "run", fake_run)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "x")
+    assert doctor._wsl_installed() is True
+    assert seen["argv"] == ["wsl.exe", "--status"] and seen["timeout"] > 0
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in seen["env"]
+    monkeypatch.setattr(doctor.os, "name", "posix")
+    assert doctor._wsl_installed() is False
 
 
 def test_repo_check_has_action_and_goes_green(cfg, tmp_path):
@@ -118,6 +234,7 @@ def test_repo_check_needs_repo_set(cfg, tmp_path):
 
 def _on(cfg):
     cfg.builds.enabled, cfg.builds.repo = True, "someone/daily-builds"
+    cfg.builds.runner = "actions"
 
 
 def test_builds_checks_all_green(cfg, tmp_path):
@@ -150,6 +267,24 @@ def test_workflow_check_offers_repo_setup(cfg, tmp_path):
         "workflow installed"
     ]
     assert not c.ok and c.action == "build-init-repo"
+
+
+def test_local_workflow_check_needs_incoming_too(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, incoming_installed=lambda r: False)))
+    assert not by["workflow installed"].ok
+    assert "incoming.yml" in by["workflow installed"].detail
+    both = _by_name(run_checks(cfg, _builds_probes(tmp_path)))["workflow installed"]
+    assert both.ok and "incoming.yml" in both.detail
+
+
+def test_actions_workflow_check_ignores_incoming(cfg, tmp_path):
+    _on(cfg)
+    seen = []
+    probes = _builds_probes(tmp_path, incoming_installed=lambda r: seen.append(r) or False)
+    c = _by_name(run_checks(cfg, probes))["workflow installed"]
+    assert c.ok and c.detail == ".github/workflows/build.yml"
+    assert seen == []
 
 
 def test_key_secret_check_offers_add_key(cfg, tmp_path):
@@ -209,7 +344,9 @@ def test_default_probes_use_gh_with_minimal_env(monkeypatch):
     assert doctor._secret_names("o/r") == {"CLAUDE_CODE_OAUTH_TOKEN"}
     assert doctor._repo_visibility("o/r") == "PUBLIC"
     assert doctor._workflow_installed("o/r") is True
+    assert doctor._incoming_installed("o/r") is True
     assert ["api", "repos/o/r/contents/.github/workflows/build.yml"] in calls
+    assert ["api", "repos/o/r/contents/.github/workflows/incoming.yml"] in calls
 
 
 def test_default_probes_fail_closed(monkeypatch):

@@ -89,12 +89,36 @@ class BuildsCfg:
     git_email: str = ""
     work_dir: str = ""  # empty = default_builds_dir(); relative paths are under the repo root
     poll_min: int = 90  # how long the daily run waits for the workflow before leaving it
+    runner: str = "local"  # local (Docker on this PC) | actions (GitHub Actions workflow)
+    demo_model: str = "gpt-oss:20b"  # Ollama model the built demo agents call
+    demo_ctx: int = 32768
+    demo_model_small: str = "qwen3.5:9b"  # used on days the GPU is shared with the LLM
+    demo_ctx_small: int = 16384
+    plan_model: str = "haiku"
+    implement_model: str = "haiku"
+    review_model: str = "sonnet"
+    plan_turns: int = 20
+    implement_turns: int = 60
+    review_turns: int = 30
+    container_memory_gb: int = 24
+    container_cpus: int = 12
+    container_pids: int = 4096
+    time_limit_min: int = 90
+    plan_timeout_min: int = 10
+    implement_timeout_min: int = 30
+    review_timeout_min: int = 15
 
 
 @dataclass
 class PodcastsCfg:
     enabled: bool = False
     repo: str = ""  # owner/name of the public GitHub repo whose releases hold the episodes
+
+
+@dataclass
+class KnowledgeCfg:
+    enabled: bool = True  # drop work already covered in earlier digests
+    covered_limit: int = 300  # most recent covered works listed for Codex
 
 
 def default_builds_dir(windows: bool | None = None, env: Mapping[str, str] | None = None) -> Path:
@@ -123,6 +147,7 @@ class Config:
     email: EmailCfg = field(default_factory=EmailCfg)
     builds: BuildsCfg = field(default_factory=BuildsCfg)
     podcasts: PodcastsCfg = field(default_factory=PodcastsCfg)
+    knowledge: KnowledgeCfg = field(default_factory=KnowledgeCfg)
     source: Path | None = None  # the TOML file this config came from
 
     @property
@@ -185,5 +210,6 @@ def load_config(path: Path | None = None, root: Path = REPO_ROOT) -> Config:
         email=_section(raw, "email", EmailCfg),
         builds=_section(raw, "builds", BuildsCfg),
         podcasts=_section(raw, "podcasts", PodcastsCfg),
+        knowledge=_section(raw, "knowledge", KnowledgeCfg),
         source=path.resolve() if path.exists() else None,
     )

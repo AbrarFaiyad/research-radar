@@ -20,6 +20,7 @@ SECTIONS = {
     "email": config.EmailCfg,
     "builds": config.BuildsCfg,
     "podcasts": config.PodcastsCfg,
+    "knowledge": config.KnowledgeCfg,
 }
 
 

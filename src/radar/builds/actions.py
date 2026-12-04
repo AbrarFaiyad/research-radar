@@ -35,6 +35,7 @@ RESULT_STATUSES = ("published", "did_not_run")
 SECRET_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
 GONE = "workflow run no longer exists"
 UNREADABLE = "could not read the workflow run"
+UNREACHABLE = "could not reach GitHub"
 GONE_RE = re.compile(r"\b404\b|not found", re.IGNORECASE)
 # Step names of the publish job in template/build.yml, read to tell the failures apart.
 NO_OUTPUT_STEPS = ("Download artifact", "Check artifact")
@@ -179,8 +180,13 @@ def find_run(
     attempts: int = 10,
     wait: float = 6,
     sleep: Callable[[float], None] = time.sleep,
+    workflow: str = WORKFLOW,
+    title: str = "build",
 ) -> int:
-    """The oldest run of this folder at or after `since`, else the newest within the skew."""
+    """The oldest run of this folder at or after `since`, else the newest within the skew.
+
+    A run belongs to the folder when its run-name is `<title> <folder>`.
+    """
     gh = gh or _real_gh()
     oldest = since - dt.timedelta(seconds=CLOCK_SKEW_S)
     args = [
@@ -189,7 +195,7 @@ def find_run(
         "-R",
         cfg.builds.repo,
         "--workflow",
-        WORKFLOW,
+        workflow,
         "--json",
         "databaseId,displayTitle,createdAt",
         "--limit",
@@ -200,7 +206,7 @@ def find_run(
         after: list[tuple[dt.datetime, int]] = []
         skew: list[tuple[dt.datetime, int]] = []
         for item in data if isinstance(data, list) else []:
-            if not isinstance(item, dict) or item.get("displayTitle") != f"build {folder}":
+            if not isinstance(item, dict) or item.get("displayTitle") != f"{title} {folder}":
                 continue
             created = _parse_time(item.get("createdAt"))
             run_id = item.get("databaseId")
@@ -252,7 +258,7 @@ def wait_run(
                 return str(data.get("conclusion") or "failure")
         if clock() - start >= limit_s:
             if not reached:
-                raise ActionsError("could not reach GitHub")
+                raise ActionsError(UNREACHABLE)
             return "building"
         sleep(POLL_S)
 
