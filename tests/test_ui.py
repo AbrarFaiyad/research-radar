@@ -372,19 +372,38 @@ def test_page_has_builds_tab_and_key_field(client):
         assert needle in html
 
 
-def test_cancel_kills_the_job_without_docker(tmp_path, monkeypatch):
+def _cancel_job(tmp_path, monkeypatch, action):
     from types import SimpleNamespace
 
+    from radar.builds.local import docker
     from radar.ui import jobs
     from radar.ui.jobs import Job
 
-    killed = []
+    killed, swept = [], []
     monkeypatch.setattr(jobs.subprocess, "run", lambda argv, **kw: killed.append(argv))
+    monkeypatch.setattr(docker, "remove_leftovers", lambda *a, **kw: swept.append(1) or 0)
     r = JobRunner(tmp_path, tmp_path / "data", python="py")
-    r.current = Job("build", ["radar", "build"])
+    r.current = Job(action, ["radar", action])
     r.current.proc = SimpleNamespace(pid=4242, terminate=lambda: killed.append("term"))
     assert r.cancel() is True
+    return killed, swept
+
+
+def test_cancel_kills_the_job_without_docker(tmp_path, monkeypatch):
+    killed, swept = _cancel_job(tmp_path, monkeypatch, "build")
     assert killed
+    assert swept == [1]
+
+
+def test_cancel_of_a_build_sweeps_leftover_containers(tmp_path, monkeypatch):
+    for action in ("build", "build-sync", "build-image"):
+        _, swept = _cancel_job(tmp_path, monkeypatch, action)
+        assert swept == [1], action
+
+
+def test_cancel_of_a_non_build_does_not_sweep(tmp_path, monkeypatch):
+    killed, swept = _cancel_job(tmp_path, monkeypatch, "scan")
+    assert killed and swept == []
 
 
 def test_build_detail_links_to_github_only(client):

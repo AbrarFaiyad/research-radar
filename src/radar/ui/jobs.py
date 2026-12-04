@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+
+_BUILD_ACTIONS = frozenset({"build", "build-sync", "build-image"})  # actions that start containers
 
 ACTIONS: dict[str, list[str]] = {
     "daily": ["daily"],
@@ -151,4 +154,9 @@ class JobRunner:
             )
         else:
             job.proc.terminate()
+        if job.action in _BUILD_ACTIONS:  # a killed build may leave containers behind
+            from radar.builds.local import docker
+
+            with contextlib.suppress(Exception):
+                docker.remove_leftovers()
         return True

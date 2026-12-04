@@ -149,9 +149,12 @@ def _start(run, cfg, name, scratch, gpu, env, key, timeout) -> bool:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(f"CLAUDE_CODE_OAUTH_TOKEN={key}\n")
         argv = run_argv(cfg, name=name, scratch=scratch, gpu=gpu, env_file=env_file, extra_env=env)
-        return _call(run, [argv[0], "-d", *argv[1:], "sleep", "infinity"], timeout) == 0
+        # the container outlives this process only until its own limit, then --rm removes it
+        life = str(cfg.builds.time_limit_min * 60 + 600)
+        return _call(run, [argv[0], "-d", *argv[1:], "sleep", life], timeout) == 0
     finally:
-        env_file.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            env_file.unlink(missing_ok=True)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -245,6 +248,9 @@ def run_local(
         status, reason = "failed", str(exc)
     except OSError:
         status, reason = "failed", NO_SCRATCH
+    except Exception as exc:  # noqa: BLE001 - never surface or log the text, only the class
+        log(f"builds: {type(exc).__name__}")
+        status, reason = "failed", "local build failed"
     finally:
         for name in (claude_name, final_name):  # gone already on the normal path
             _call(fn, ["rm", "-f", name], DOCKER_TIMEOUT_S)

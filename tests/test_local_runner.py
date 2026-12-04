@@ -109,8 +109,46 @@ def test_happy_path_is_ready_with_status_and_work(cfg, token):
     cp_args = fake.by("cp")[0]
     assert cp_args[2].endswith(":/tmp/phases")
     start = fake.by("start")[0]
-    assert start[:2] == ["run", "-d"] and start[-2:] == ["sleep", "infinity"]
+    assert start[:2] == ["run", "-d"] and start[-2:] == ["sleep", str(90 * 60 + 600)]
     assert start.count("-v") == 1
+
+
+def test_token_container_outlives_only_its_time_limit(cfg, token):
+    _, fake = go(cfg)
+    assert fake.by("start")[0][-1] == str(cfg.builds.time_limit_min * 60 + 600)
+
+
+def test_temp_dir_removed_even_when_env_file_unlink_fails(cfg, token, monkeypatch):
+    seen = {}
+
+    def start(args):
+        seen["dir"] = Path(args[args.index("--env-file") + 1]).parent
+
+    def boom(self, missing_ok=False):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Path, "unlink", boom)
+    go(cfg, start=start)
+    assert not seen["dir"].exists()
+
+
+def test_unexpected_error_mid_build_fails_with_fixed_phrase(cfg, token):
+    logs = []
+
+    class Boom(Fake):
+        def __call__(self, args, timeout):
+            if self.key(list(args)) == "plan":
+                raise RuntimeError("secret detail")
+            return super().__call__(args, timeout)
+
+    fake = Boom(scratch_dir(cfg, FOLDER))
+    (status, reason), fake = go(cfg, fake=fake, logs=logs)
+    assert (status, reason) == ("failed", "local build failed")
+    removed = {a[2] for a in fake.by("rm")}
+    assert {a[a.index("--name") + 1] for a in fake.by("start")} <= removed
+    assert any(n.startswith("radar-final-") for n in removed)
+    assert not scratch_dir(cfg, FOLDER).exists()
+    assert "builds: RuntimeError" in logs and not any("secret" in m for m in logs)
 
 
 def test_scratch_dir_rejects_bad_folder_names(cfg):

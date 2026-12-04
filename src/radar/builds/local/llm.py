@@ -125,15 +125,24 @@ def ensure_demo_models(cfg: Config, http: Http | None = None, run: RunFn | None 
             raise LocalError("could not create the demo models")
 
 
+def _models(cfg: Config, http: Http | None, path: str) -> list[dict[str, Any]]:
+    """The model entries of a reply; any other shape means Ollama did not answer as expected."""
+    reply = _get(cfg, http, path)
+    models = reply.get("models") if isinstance(reply, dict) else None
+    if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
+        raise LocalError("Ollama is not running")
+    return models
+
+
 def model_present(cfg: Config, name: str, http: Http | None = None) -> bool:
-    models = _get(cfg, http, "/api/tags").get("models") or []
-    names = {m.get("name", "") for m in models}
+    names = {m.get("name", "") for m in _models(cfg, http, "/api/tags")}
     return name in names or f"{name}:latest" in names
 
 
 def unload_all(cfg: Config, http: Http | None = None) -> None:
-    for m in _get(cfg, http, "/api/ps").get("models") or []:
-        _post(cfg, http, {"model": m.get("name", ""), "keep_alive": 0}, QUICK_TIMEOUT_S)
+    for m in _models(cfg, http, "/api/ps"):
+        if name := m.get("name"):
+            _post(cfg, http, {"model": name, "keep_alive": 0}, QUICK_TIMEOUT_S)
 
 
 def prepare(cfg: Config, hardware: str, http: Http | None = None) -> dict[str, str]:

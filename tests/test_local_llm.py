@@ -138,6 +138,36 @@ def test_ollama_down_still_raises_from_unload_all():
         llm.unload_all(make_cfg(), http=Down())
 
 
+class Reply:
+    """Answers every GET with one fixed reply, whatever its shape."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.posts = []
+
+    def get(self, url, timeout):
+        return self.reply
+
+    def post(self, url, payload, timeout):
+        self.posts.append(payload)
+
+
+def test_odd_ps_reply_raises_not_running():
+    with pytest.raises(LocalError, match="Ollama is not running"):
+        llm.unload_all(make_cfg(), http=Reply({"models": [1]}))
+
+
+def test_odd_tags_reply_raises_not_running():
+    with pytest.raises(LocalError, match="Ollama is not running"):
+        llm.model_present(make_cfg(), DEMO, http=Reply([]))
+
+
+def test_unload_all_skips_entries_without_a_name():
+    http = Reply({"models": [{"name": ""}, {"name": "a:1"}, {}]})
+    llm.unload_all(make_cfg(), http=http)
+    assert http.posts == [{"model": "a:1", "keep_alive": 0}]
+
+
 def test_default_runner_argv_and_env(monkeypatch):
     seen = {}
 
