@@ -12,7 +12,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-_BUILD_ACTIONS = frozenset({"build", "build-sync", "build-image"})  # actions that start containers
+_BUILD_ACTIONS = frozenset(  # actions that start containers
+    {"build", "build-sync", "build-image", "build-retry", "daily"}
+)
 
 ACTIONS: dict[str, list[str]] = {
     "daily": ["daily"],

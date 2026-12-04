@@ -396,7 +396,7 @@ def test_cancel_kills_the_job_without_docker(tmp_path, monkeypatch):
 
 
 def test_cancel_of_a_build_sweeps_leftover_containers(tmp_path, monkeypatch):
-    for action in ("build", "build-sync", "build-image"):
+    for action in ("build", "build-sync", "build-image", "build-retry", "daily"):
         _, swept = _cancel_job(tmp_path, monkeypatch, action)
         assert swept == [1], action
 

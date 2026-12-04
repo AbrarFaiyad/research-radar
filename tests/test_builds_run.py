@@ -940,6 +940,18 @@ def test_publish_run_never_found_deletes_the_incoming_branch(local_cfg, digest, 
     assert fake.names().count("delete_incoming") == 1
 
 
+def test_crash_after_push_deletes_the_incoming_branch(local_cfg, digest, result):
+    fake = FakeLocal()
+
+    def boom(*a, **k):
+        raise RuntimeError("publish crashed")
+
+    fake.wait_publish = boom
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("failed", "local build failed")
+    assert fake.names().count("delete_incoming") == 1
+
+
 def test_building_record_has_the_run_id_before_the_wait(local_cfg, digest, result):
     events = []
     rec = go_local(local_cfg, digest, result, FakeLocal(events=events))

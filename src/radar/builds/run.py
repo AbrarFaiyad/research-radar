@@ -352,6 +352,7 @@ def _build_on_pc(
     The scratch folder is deleted in every case.
     """
     run_id = None
+    pushed = False
     try:
         status, reason = local.run_local(cfg, folder, prompt, hardware, log=log)
         if status == "ready":
@@ -361,7 +362,6 @@ def _build_on_pc(
             else:
                 log("builds: phase publish")
                 since = dt.datetime.now(dt.UTC)
-                pushed = False
                 try:
                     sha = local.push_incoming(cfg, folder, kit)
                     pushed = True
@@ -377,14 +377,15 @@ def _build_on_pc(
                     if status == "failed" and reason in MAY_STILL_PUBLISH:
                         # the publish run may still land: sync_builds finishes it later
                         status = "building"
-                if pushed and status in ("failed", "blocked"):
-                    local.delete_incoming(cfg, folder)  # never leave a public branch behind
         elif status not in ("failed", "blocked"):
             status, reason = "failed", LOCAL_FAILED
     except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
         log(f"builds: local build crashed: {exc.__class__.__name__}")
         status, reason = "failed", LOCAL_FAILED
     finally:
+        if pushed and status in ("failed", "blocked"):
+            with contextlib.suppress(Exception):
+                local.delete_incoming(cfg, folder)  # never leave a public branch behind
         _wipe_scratch(cfg, folder, log)
     return status, reason, run_id
 
