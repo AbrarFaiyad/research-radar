@@ -90,7 +90,9 @@ def test_disabled_knowledge_sends_no_covered_section(cfg, store):
     run_digest(
         cfg, store, runner=_runner_for(_result(_item()), seen), log=lambda s: None, today=TODAY
     )
-    assert "## Covered before" not in seen["task"] and "- Links match covered work" not in seen["task"]
+    assert (
+        "## Covered before" not in seen["task"] and "- Links match covered work" not in seen["task"]
+    )
 
 
 def test_repeats_dropped_from_outputs_but_kept_in_json(cfg, store):
@@ -114,12 +116,14 @@ def test_update_renders_label_and_whats_new(cfg, store):
     _graph_file(cfg)
     _post(store)
     upd = _item(
-        title="MatCalc 2", primary_url="https://x.org/mc2", code_url="", novelty="update",
-        prior_title="MatCalc", whats_new="Adds phonon benchmarks.",
+        title="MatCalc 2",
+        primary_url="https://x.org/mc2",
+        code_url="",
+        novelty="update",
+        prior_title="MatCalc",
+        whats_new="Adds phonon benchmarks.",
     )
-    res = run_digest(
-        cfg, store, runner=_runner_for(_result(upd)), log=lambda s: None, today=TODAY
-    )
+    res = run_digest(cfg, store, runner=_runner_for(_result(upd)), log=lambda s: None, today=TODAY)
     md = res.summary_md.read_text(encoding="utf-8")
     assert "**Update on MatCalc** (first covered 2026-12-01)" in md
     assert "What's new: Adds phonon benchmarks." in md
@@ -146,8 +150,13 @@ def test_all_repeats_says_nothing_new_and_skips_hooks(cfg, store):
 def test_update_with_unknown_prior_becomes_new():
     g = knowledge.Graph()
     knowledge.merge_day(g, "2026-12-01", "f", [_item()])
-    upd = _item(title="Other", primary_url="https://x.org/o", code_url="", novelty="update",
-                prior_title="Never covered")
+    upd = _item(
+        title="Other",
+        primary_url="https://x.org/o",
+        code_url="",
+        novelty="update",
+        prior_title="Never covered",
+    )
     out = apply_novelty(_result(upd), g)
     assert out["items"][0]["novelty"] == "new" and out["repeats"] == []
     assert "Update on" not in render_markdown(out, "d", 1)
@@ -180,12 +189,22 @@ def test_graph_none_normalizes_novelty_to_new():
 def test_repeat_without_matching_work_is_kept_as_new():
     g = knowledge.Graph()
     knowledge.merge_day(g, "2026-12-01", "f", [_item()])
-    stray = _item(title="Stray", primary_url="https://x.org/s", code_url="", novelty="repeat",
-                  prior_title="Never covered")
+    stray = _item(
+        title="Stray",
+        primary_url="https://x.org/s",
+        code_url="",
+        novelty="repeat",
+        prior_title="Never covered",
+    )
     out = apply_novelty(_result(stray), g)
     assert out["repeats"] == [] and out["items"][0]["novelty"] == "new"
-    by_prior = _item(title="Renamed", primary_url="https://x.org/n", code_url="",
-                     novelty="repeat", prior_title="MatCalc")
+    by_prior = _item(
+        title="Renamed",
+        primary_url="https://x.org/n",
+        code_url="",
+        novelty="repeat",
+        prior_title="MatCalc",
+    )
     out = apply_novelty(_result(by_prior), g)
     assert [i["title"] for i in out["repeats"]] == ["Renamed"] and out["items"] == []
 
@@ -208,8 +227,14 @@ def test_digest_writes_delta_and_map(cfg, store):
 def test_second_day_update_adds_updates_edge(cfg, store):
     _graph_file(cfg)
     _post(store)
-    upd = _item(title="MatCalc 2", primary_url="https://x.org/mc2", code_url="",
-                novelty="update", prior_title="MatCalc", whats_new="Adds phonons.")
+    upd = _item(
+        title="MatCalc 2",
+        primary_url="https://x.org/mc2",
+        code_url="",
+        novelty="update",
+        prior_title="MatCalc",
+        whats_new="Adds phonons.",
+    )
     run_digest(cfg, store, runner=_runner_for(_result(upd)), log=lambda s: None, today=TODAY)
     assert [e["kind"] for e in _map(cfg).edges].count("updates") == 1
 
@@ -219,8 +244,11 @@ def test_repeats_are_not_merged(cfg, store):
     before = (cfg.data_dir / "knowledge_graph.json").read_text(encoding="utf-8")
     _post(store)
     run_digest(
-        cfg, store, runner=_runner_for(_result(_item(novelty="repeat", prior_title="MatCalc"))),
-        log=lambda s: None, today=TODAY,
+        cfg,
+        store,
+        runner=_runner_for(_result(_item(novelty="repeat", prior_title="MatCalc"))),
+        log=lambda s: None,
+        today=TODAY,
     )
     assert (cfg.data_dir / "knowledge_graph.json").read_text(encoding="utf-8") == before
 
@@ -255,7 +283,11 @@ def test_merge_failure_leaves_digest_intact(cfg, store, monkeypatch):
     _post(store)
     logs, audio = [], []
     res = run_digest(
-        cfg, store, runner=_runner_for(_result(_item())), log=logs.append, today=TODAY,
+        cfg,
+        store,
+        runner=_runner_for(_result(_item())),
+        log=logs.append,
+        today=TODAY,
         make_audio=lambda f, r: audio.append(1),
     )
     assert res.kept == 1 and res.summary_md.exists() and audio == [1]

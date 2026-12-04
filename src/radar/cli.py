@@ -316,7 +316,9 @@ def cmd_graph(cfg, args) -> int:
         try:
             g = knowledge.Graph.load(path)
         except knowledge.GraphCorrupt as e:
-            raise UserError(f"knowledge map unreadable ({e}); run `radar graph --rebuild`") from None
+            raise UserError(
+                f"knowledge map unreadable ({e}); run `radar graph --rebuild`"
+            ) from None
     print(f"knowledge map: {len(g.nodes)} nodes, {len(g.edges)} edges ({path})")
     return 0
 

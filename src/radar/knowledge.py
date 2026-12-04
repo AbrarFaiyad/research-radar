@@ -38,11 +38,11 @@ class Graph:
             nodes, edges = data["nodes"], data["edges"]
             if not isinstance(nodes, dict) or not isinstance(edges, list):
                 raise TypeError("bad shape")
-            if not all(isinstance(n, dict) and "kind" in n and "label" in n
-                       for n in nodes.values()):
+            if not all(
+                isinstance(n, dict) and "kind" in n and "label" in n for n in nodes.values()
+            ):
                 raise TypeError("bad node")
-            if not all(isinstance(e, dict) and {"kind", "src", "dst"} <= e.keys()
-                       for e in edges):
+            if not all(isinstance(e, dict) and {"kind", "src", "dst"} <= e.keys() for e in edges):
                 raise TypeError("bad edge")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise GraphCorrupt(f"{path}: {exc}") from exc
@@ -146,17 +146,23 @@ def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
             wid = find_work(g, match_keys([], item.get("prior_title") or ""))
         if wid is None:
             wid = "w:" + _best_key(keys)
-            node = {"kind": "work", "label": title, "title": title,
-                    "url": item.get("primary_url") or "",
-                    "keys": [], "first": day, "last": day, "folders": []}
+            node = {
+                "kind": "work",
+                "label": title,
+                "title": title,
+                "url": item.get("primary_url") or "",
+                "keys": [],
+                "first": day,
+                "last": day,
+                "folders": [],
+            }
         else:
             node = g.nodes[wid]
             if is_update:
                 uid = f"u:{wid[2:]}:{day}"
                 label = item.get("whats_new") or title
                 if uid not in g.nodes:
-                    touch(uid, {"kind": "update", "label": label, "day": day,
-                                "folder": folder})
+                    touch(uid, {"kind": "update", "label": label, "day": day, "folder": folder})
                 edge("updates", uid, wid)
         node["keys"] = sorted(set(node["keys"]) | keys)
         if day > node["last"]:
@@ -193,9 +199,7 @@ def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
 def covered_lines(g: Graph, limit: int) -> list[str]:
     works = [n for i, n in g.nodes.items() if i.startswith("w:")]
     works.sort(key=lambda n: (n["last"], n["first"]), reverse=True)
-    return [
-        f"- {n['title']} (first covered {n['first']}): {n['url']}" for n in works[:limit]
-    ]
+    return [f"- {n['title']} (first covered {n['first']}): {n['url']}" for n in works[:limit]]
 
 
 def rebuild(digests_dir: Path) -> Graph:

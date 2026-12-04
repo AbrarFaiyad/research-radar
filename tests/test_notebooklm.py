@@ -171,7 +171,10 @@ def test_choose_length_keeps_a_dropdown_that_already_shows_it():
 def test_choose_length_opens_the_dropdown_and_picks_the_option():
     from radar.notebooklm import _choose_length
 
-    menu = DROPDOWN_SNAP + '- listbox [ref=e300]:\n  - option "Short" [ref=e301]\n  - option "Long" [ref=e302]\n'
+    menu = (
+        DROPDOWN_SNAP
+        + '- listbox [ref=e300]:\n  - option "Short" [ref=e301]\n  - option "Long" [ref=e302]\n'
+    )
     b = FakeLengthBrowser([DROPDOWN_SNAP, menu])
     asyncio.run(_choose_length(b, "Long"))
     assert b.clicks == ["e2143", "e302"]
