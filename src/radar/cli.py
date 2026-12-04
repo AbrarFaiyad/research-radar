@@ -448,7 +448,7 @@ def cmd_build(cfg, args) -> int:
 def cmd_builds_key(cfg, args) -> int:
     import getpass
 
-    from .builds import repo_init
+    from .builds import repo_init, token
     from .builds.actions import ActionsError
 
     print(
@@ -458,6 +458,13 @@ def cmd_builds_key(cfg, args) -> int:
     key = "".join(getpass.getpass("Claude subscription token: ").split())
     if not key:
         raise UserError("No token entered.")
+    if cfg.builds.runner == "local":
+        try:
+            token.set_token(key)
+        except Exception:  # noqa: BLE001 - keyring errors may quote the value
+            raise UserError("could not store the token in Credential Manager") from None
+        print("Saved in Windows Credential Manager.")
+        return 0
     try:
         repo_init.set_secret(cfg, key)
     except ActionsError as e:

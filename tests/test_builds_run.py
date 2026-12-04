@@ -1018,6 +1018,53 @@ def test_no_stale_record_no_leftover_cleanup(local_cfg, digest, result):
     assert "remove_leftovers" not in fake.names()
 
 
+def test_phase_line_updates_the_building_record(local_cfg, digest, result):
+    seen = []
+
+    class PhaseLocal(FakeLocal):
+        def run_local(self, cfg, folder, prompt, hardware, *, log):
+            log("builds: phase review")
+            seen.append(records(cfg))
+            return super().run_local(cfg, folder, prompt, hardware, log=log)
+
+    rec = go_local(local_cfg, digest, result, PhaseLocal())
+    assert rec.status == "published"
+    during = seen[0]
+    assert during["phase"] == "review" and during["status"] == "building"
+    assert during["runner"] == "local" and during["package"] == "mace"
+    assert during["folder"] == rec.folder and during["started"]
+    final = records(local_cfg)
+    assert "phase" not in final and final["status"] == "published"
+    assert "phase" not in json.loads((digest / "build.json").read_text("utf-8"))
+
+
+def test_actions_runner_closes_a_stale_local_building_record(on_cfg, digest, result):
+    rdir = on_cfg.builds_dir / "records"
+    rdir.mkdir(parents=True)
+    stale = {
+        "day": "2026-11-20",
+        "status": "building",
+        "package": "ase",
+        "folder": "2026-11-20_ase_old-task",
+        "url": "",
+        "reason": "",
+        "seconds": 0,
+        "run_id": None,
+        "runner": "local",
+    }
+    (rdir / "2026-11-20.json").write_text(json.dumps(stale), "utf-8")
+    fake_local = FakeLocal()
+    rec = go(on_cfg, digest, result, local=fake_local)
+    assert rec.status == "published" and rec.runner == "actions"
+    old = records(on_cfg, "2026-11-20")
+    assert (old["status"], old["reason"], old["runner"]) == (
+        "failed",
+        "build was interrupted",
+        "local",
+    )
+    assert fake_local.names().count("remove_leftovers") == 1
+
+
 def test_actions_runner_keeps_cpu_gate(on_cfg, digest):
     fake = FakeActions()
     fake_local = FakeLocal()

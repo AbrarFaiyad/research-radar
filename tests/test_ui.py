@@ -521,6 +521,18 @@ def test_phase_line_rendered():
     assert '"builds: phase "' in html
 
 
+def test_builds_list_passes_the_phase_through(client):
+    _make_build(client, status="building", runner="local", phase="review", run_id=None)
+    rec = client.get("/api/builds").json()["builds"][0]
+    assert rec["status"] == "building" and rec["phase"] == "review"
+
+
+def test_local_building_text_in_page():
+    html = _page()
+    assert "Building on this PC." in html
+    assert "Publishing; press Sync" in html
+
+
 def test_builds_key_rejects_a_short_token_with_the_new_wording(client):
     r = client.post("/api/builds/key", json={"key": "short"}, headers=H)
     assert r.status_code == 400 and "Claude subscription token" in r.text

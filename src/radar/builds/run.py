@@ -80,6 +80,7 @@ class BuildRecord:
     run_id: int | None = None
     runner: str = "actions"  # local | actions
     started: str = ""  # UTC ISO time a local build started; only on its `building` record
+    phase: str = ""  # what a local build is doing now; only on its `building` record
 
 
 def local_limit_min(cfg) -> float:
@@ -211,6 +212,8 @@ def _write_record(record: BuildRecord, digest_folder: Path | None, records_dir: 
         data.pop("reason")
     if not record.started:
         data.pop("started")
+    if record.status != "building":
+        data.pop("phase")
     text = json.dumps(data, indent=2)
     records_dir.mkdir(parents=True, exist_ok=True)
     paths = [records_dir / f"{record.day}.json"]
@@ -311,6 +314,26 @@ def _wipe_scratch(cfg, folder: str, log: Callable) -> None:
             tripwire.wipe(path)
     except Exception:  # noqa: BLE001 - cleanup never breaks the daily run
         log("builds: could not delete the scratch folder")
+
+
+def _phase_logger(cfg, day: str, folder: str, digest_folder: Path, log: Callable) -> Callable:
+    """A log that also keeps the day's building record showing the phase a line announces."""
+    prefix = "builds: phase "
+
+    def build_log(line):
+        log(line)
+        if not isinstance(line, str) or not line.startswith(prefix):
+            return
+        phase = line[len(prefix) :].strip()
+        try:
+            rec = read_record(cfg, day)
+            if rec is None or rec.status != "building" or rec.folder != folder:
+                return
+            _write_record(replace(rec, phase=phase), digest_folder, cfg.builds_dir / "records")
+        except OSError:
+            pass  # the phase is only shown; it must never break the build
+
+    return build_log
 
 
 def _build_on_pc(
@@ -455,8 +478,7 @@ def run_build(
         return finish("skipped", "builds disabled")
     if not b.repo:
         return finish("skipped", "no target repo")
-    if on_pc:
-        _close_interrupted(cfg, day, local, log)
+    _close_interrupted(cfg, day, local, log)
     profile, why = _committed_profile(cfg.root)
     if profile is None:
         return finish("skipped", why)
@@ -496,8 +518,11 @@ def run_build(
         if why:
             return finish("skipped", why)
         started = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+        build_log = _phase_logger(cfg, day, folder, Path(digest_folder), log)
 
         def save_running(rid: int) -> None:
+            # keeps the phase the build has reached (the publish phase is logged just before)
+            prior = read_record(cfg, day)
             _save(
                 cfg,
                 BuildRecord(
@@ -508,6 +533,7 @@ def run_build(
                     run_id=rid,
                     runner="local",
                     started=started,
+                    phase=prior.phase if prior and prior.folder == folder else "",
                 ),
                 Path(digest_folder),
                 log,
@@ -522,7 +548,7 @@ def run_build(
         )
         log(f"builds: starting {cand.package} on this PC")
         status, reason, run_id = _build_on_pc(
-            cfg, folder, prompt, hardware, local, log, on_run=save_running
+            cfg, folder, prompt, hardware, local, build_log, on_run=save_running
         )
         return finish(status, reason, actions.url(cfg, folder) if status in DONE else "")
 

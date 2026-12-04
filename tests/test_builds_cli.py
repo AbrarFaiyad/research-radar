@@ -388,6 +388,7 @@ def test_parser_has_sync_and_init_repo_but_not_prepare():
 def test_builds_key_goes_to_the_repo_secret(cfg, monkeypatch):
     from radar.builds import repo_init
 
+    cfg.builds.runner = "actions"
     stored = []
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: stored.append(key))
     monkeypatch.setattr("getpass.getpass", lambda prompt="": f"  {KEY}" + chr(10) + " ")
@@ -402,6 +403,8 @@ def test_builds_key_goes_to_the_repo_secret(cfg, monkeypatch):
 def test_builds_key_error_is_a_user_error_without_the_key(cfg, monkeypatch):
     from radar.builds import repo_init
     from radar.builds.actions import ActionsError
+
+    cfg.builds.runner = "actions"
 
     def refuse(cfg_, key):
         raise ActionsError("could not store the secret")
@@ -640,11 +643,46 @@ def test_daily_in_separate_mode_syncs(cfg, monkeypatch):
 def test_builds_key_prompt_mentions_the_setup_token_command(cfg, monkeypatch, capsys):
     from radar.builds import repo_init
 
+    cfg.builds.runner = "actions"
     monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: None)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": f"{KEY}")
     assert cli.cmd_builds_key(cfg, SimpleNamespace()) == 0
     out = capsys.readouterr().out
     assert "claude setup-token" in out and "CLAUDE_CODE_OAUTH_TOKEN" in out and KEY not in out
+
+
+@pytest.mark.parametrize(("runner", "stores_locally"), [("local", True), ("actions", False)])
+def test_builds_key_goes_to_the_runner_store(cfg, monkeypatch, capsys, runner, stores_locally):
+    from radar.builds import repo_init, token
+
+    cfg.builds.runner = runner
+    local, secrets = [], []
+    monkeypatch.setattr(token, "set_token", lambda value: local.append(value))
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: secrets.append(key))
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": KEY)
+    assert cli.cmd_builds_key(cfg, SimpleNamespace()) == 0
+    assert local == ([KEY] if stores_locally else [])
+    assert secrets == ([] if stores_locally else [KEY])
+    out = capsys.readouterr().out
+    assert KEY not in out
+    if stores_locally:
+        assert "Saved in Windows Credential Manager." in out
+
+
+def test_builds_key_local_keyring_error_is_a_user_error_without_the_key(cfg, monkeypatch):
+    from radar.builds import repo_init, token
+
+    cfg.builds.runner = "local"
+    monkeypatch.setattr(repo_init, "set_secret", lambda cfg_, key: pytest.fail("repo secret"))
+
+    def boom(value):
+        raise RuntimeError("keyring broke on " + value)
+
+    monkeypatch.setattr(token, "set_token", boom)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": KEY)
+    with pytest.raises(cli.UserError, match="could not store the token") as err:
+        cli.cmd_builds_key(cfg, SimpleNamespace())
+    assert KEY not in str(err.value)
 
 
 def test_daily_run_continues_when_build_skips(cfg, monkeypatch):

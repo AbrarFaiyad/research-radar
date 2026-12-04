@@ -626,6 +626,9 @@ async function loadBuilds() {
   const actions = d.runner === "actions";
   renderKeyCard(d.runner);
   $("#b-job").textContent = d.job ? `Running ${d.job.action} since ${new Date(d.job.started * 1000).toLocaleTimeString()}…` : IDLE_BUILD;
+  // a running panel job shows its own phase line (pollLog); otherwise show the building record's
+  const live = d.builds.find(b => b.status === "building" && b.phase);
+  if (!d.job) $("#b-phase").textContent = live ? `Phase: ${live.phase}` : "";  // textContent: no HTML
   $("#b-now").disabled = $("#b-sync").disabled = $("#b-init").disabled = $("#b-image").disabled = $("#b-models").disabled = !!d.job;
   $("#b-image").hidden = $("#b-models").hidden = actions;
   $("#b-body").innerHTML = d.builds.length ? d.builds.map(b => `<tr class="pick" data-bday="${esc(b.day)}"><td>${esc(b.day)}</td><td>${esc(b.package)}</td>
@@ -642,7 +645,7 @@ async function showBuild(day, row) {
       <span class="badge ${esc(r.status)}">${esc(BUILD_STATUS[r.status] || r.status)}</span>
       ${!["published", "building"].includes(r.status) && d.digest ? `<button class="btn" id="b-retry">Retry</button>` : ""}</div>
     ${r.reason ? `<p class="${r.status === "did_not_run" || r.status === "skipped" ? "warn" : "bad"}">${esc(r.reason)}</p>` : ""}
-    ${r.status === "building" ? `<p class="muted">Still running on GitHub. Press Sync to collect the result.</p>` : ""}
+    ${r.status === "building" ? `<p class="muted">${r.runner === "local" ? (r.run_id ? "Publishing; press Sync to collect the result." : "Building on this PC.") : "Still running on GitHub. Press Sync to collect the result."}</p>` : ""}
     <p class="muted">The notebook, README and outputs live on GitHub, not on this PC. ${buildLinks(r) || "No link yet."}</p>`;
   $("#b-retry")?.addEventListener("click", () => startJob({action: "build-retry", folder: d.digest}));
 }

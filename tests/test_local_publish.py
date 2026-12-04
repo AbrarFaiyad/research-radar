@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from radar.builds import actions
+from radar.builds import actions, scan
 from radar.builds.actions import ActionsError
 from radar.builds.local import publish
 
@@ -95,6 +95,13 @@ def test_leak_free_blocks_personal_marker(pcfg, tmp_path, monkeypatch):
     monkeypatch.setenv("RADAR_PRIVATE_MARKERS", "zebra-marker-xyz")
     kit = make_kit(tmp_path / "s", "# written by zebra-marker-xyz\n")
     assert not publish.leak_free(pcfg, kit)
+
+
+def test_kit_with_a_profile_private_marker_is_blocked(pcfg, tmp_path):
+    pcfg.profile.private_markers = ["quokka-marker-7731"]
+    assert "quokka-marker-7731" in scan.personal_markers(pcfg)
+    kit = make_kit(tmp_path / "s", "# notes: quokka-marker-7731\n")
+    assert publish.prepare_kit(pcfg, kit) is None
 
 
 def test_leak_free_blocks_secret_and_local_path(pcfg, tmp_path):
