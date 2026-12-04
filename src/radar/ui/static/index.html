@@ -312,6 +312,10 @@ textarea.mid { min-height: 380px; }
     <span class="muted">Publishes each day's podcast as a release in your public podcasts repo. Turn it on in Settings first.</span>
     <button class="btn" id="g-rebuild" title="Rebuild the knowledge map of covered works from every digest folder">Rebuild map</button>
   </div>
+  <div class="row" style="margin-bottom:12px">
+    <button class="btn" id="g-classify">Reorganize topics</button>
+    <span class="muted">Uses one Codex run to sort every covered work into core topics and subtopics.</span>
+  </div>
   <div class="split">
     <div class="dlist" id="d-list"><p class="muted">Loading…</p></div>
     <div class="digest" id="d-view"><p class="muted">Pick a digest.</p></div>
@@ -600,6 +604,7 @@ async function showDigest(name, meta, btn) {
 }
 
 $("#g-rebuild").onclick = () => startJob({action: "graph-rebuild"});
+$("#g-classify").onclick = () => startJob({action: "graph-classify"});
 $("#p-init").onclick = async () => { if (await startJob({action: "podcast-init-repo"})) loadChecks(); };
 jobDone.push(j => { if (j.action.startsWith("podcast")) { if ($("#digests").classList.contains("active")) loadDigests(); loadChecks(); } });
 

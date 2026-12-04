@@ -5,11 +5,15 @@ import pytest
 from radar.knowledge import (
     Graph,
     GraphCorrupt,
+    clear_topics,
     covered_lines,
+    ensure_path,
     find_work,
     match_keys,
     merge_day,
     rebuild,
+    topic_slug,
+    tree_lines,
 )
 
 
@@ -60,25 +64,63 @@ def test_find_work_hit_and_miss():
     assert find_work(g, {"arxiv:9999.99999"}) is None
 
 
-def test_merge_day_new_work_topics_package():
+def test_topic_slug():
+    assert topic_slug("ML Potentials & Benchmarks") == "ml-potentials-benchmarks"
+
+
+def test_ensure_path_creates_chain_and_reuses():
+    g = Graph()
+    touched = []
+    leaf, pairs = ensure_path(
+        g,
+        ["ML potentials", "Foundation models"],
+        touch=lambda nid, node: (touched.append(nid), g.nodes.__setitem__(nid, node)),
+    )
+    assert leaf == "t:ml-potentials/foundation-models"
+    assert g.nodes["t:ml-potentials"] == {
+        "kind": "topic",
+        "label": "ML potentials",
+        "parent": "",
+        "depth": 1,
+    }
+    assert g.nodes[leaf]["parent"] == "t:ml-potentials" and g.nodes[leaf]["depth"] == 2
+    assert pairs == [(leaf, "t:ml-potentials")]
+    assert touched == ["t:ml-potentials", leaf]
+    again, pairs2 = ensure_path(g, ["ML potentials", "Foundation models"])
+    assert again == leaf and pairs2 == [] and len(g.nodes) == 2
+
+
+def test_ensure_path_keeps_three_levels():
+    g = Graph()
+    leaf, _ = ensure_path(g, ["a", "b", "c", "d"])
+    assert leaf == "t:a/b/c"
+    assert len(g.nodes) == 3
+    assert ensure_path(g, [])[0] is None
+
+
+def test_merge_day_topic_path_links_work_and_creates_tree():
     g = Graph()
     it = _item(
         code_url="https://github.com/Foo/Bar",
-        topics=["  Foundation  Potentials ", "MLIP"],
+        topic_path=["ML potentials", "Foundation models"],
     )
     delta = merge_day(g, "2026-12-01", "2026-12-01", [it])
     assert delta["day"] == "2026-12-01" and delta["folder"] == "2026-12-01"
-    assert "w:arxiv:2611.00001" in g.nodes
-    assert "t:foundation potentials" in g.nodes
-    assert "t:mlip" in g.nodes
+    leaf = "t:ml-potentials/foundation-models"
+    assert g.nodes["w:arxiv:2611.00001"]["topic"] == leaf
     assert "p:foo/bar" in g.nodes
-    kinds = {(e["kind"], e["dst"]) for e in g.edges}
-    assert ("about", "t:mlip") in kinds
-    assert ("uses", "p:foo/bar") in kinds
+    kinds = {(e["kind"], e["src"], e["dst"]) for e in g.edges}
+    assert ("about", "w:arxiv:2611.00001", leaf) in kinds
+    assert (
+        "subtopic_of",
+        leaf,
+        "t:ml-potentials",
+    ) in kinds
+    assert ("uses", "w:arxiv:2611.00001", "p:foo/bar") in kinds
     assert {n["id"] for n in delta["nodes"]} == {
         "w:arxiv:2611.00001",
-        "t:foundation potentials",
-        "t:mlip",
+        "t:ml-potentials",
+        leaf,
         "p:foo/bar",
     }
     assert len(delta["edges"]) == len(g.edges)
@@ -113,13 +155,13 @@ def test_update_matched_by_url_makes_update_node():
 
 def test_update_by_prior_title_and_new_topic_links_work():
     g = Graph()
-    merge_day(g, "2026-12-01", "2026-12-01", [_item(topics=["mlip"])])
+    merge_day(g, "2026-12-01", "2026-12-01", [_item(topic_path=["MLIP"])])
     upd = _item(
         title="Renamed",
         url="https://example.com/other",
         novelty="update",
         prior_title="Work A",
-        topics=["diffusion"],
+        topic_path=["Diffusion"],
     )
     merge_day(g, "2026-12-05", "2026-12-05", [upd])
     assert len([i for i in g.nodes if i.startswith("w:")]) == 1
@@ -127,6 +169,7 @@ def test_update_by_prior_title_and_new_topic_links_work():
         e["kind"] == "about" and e["src"] == "w:arxiv:2611.00001" and e["dst"] == "t:diffusion"
         for e in g.edges
     )
+    assert g.nodes["w:arxiv:2611.00001"]["topic"] == "t:diffusion"
     assert g.nodes["u:arxiv:2611.00001:2026-12-05"]["label"] == "Renamed"
 
 
@@ -175,7 +218,7 @@ def test_old_items_without_novelty_are_new():
 
 def test_merge_day_idempotent():
     g = Graph()
-    it = _item(topics=["mlip"], novelty="new")
+    it = _item(topic_path=["MLIP"], novelty="new")
     merge_day(g, "2026-12-01", "2026-12-01", [it])
     snap = json.dumps([g.nodes, g.edges], sort_keys=True)
     merge_day(g, "2026-12-01", "2026-12-01", [it])
@@ -197,9 +240,62 @@ def test_load_validates_shape(tmp_path):
         Graph.load(p)
 
 
+def test_tree_lines_counts_descendants_and_indents():
+    g = Graph()
+    merge_day(
+        g,
+        "2026-12-01",
+        "2026-12-01",
+        [
+            _item("A", "https://arxiv.org/abs/2611.00001", topic_path=["MLIP", "Foundation"]),
+            _item("B", "https://arxiv.org/abs/2611.00002", topic_path=["MLIP", "Foundation"]),
+            _item("C", "https://arxiv.org/abs/2611.00003", topic_path=["MLIP"]),
+            _item("D", "https://arxiv.org/abs/2611.00004", topic_path=["Molten salts"]),
+        ],
+    )
+    assert tree_lines(g) == [
+        "- MLIP (3 works)",
+        "  - Foundation (2 works)",
+        "- Molten salts (1 work)",
+    ]
+    assert tree_lines(Graph()) == []
+
+
+def test_clear_topics_keeps_works_packages_updates():
+    g = Graph()
+    merge_day(
+        g,
+        "2026-12-01",
+        "2026-12-01",
+        [_item(code_url="https://github.com/Foo/Bar", topic_path=["MLIP", "Foundation"])],
+    )
+    merge_day(
+        g,
+        "2026-12-05",
+        "2026-12-05",
+        [_item(novelty="update", whats_new="X", topic_path=["MLIP"])],
+    )
+    clear_topics(g)
+    assert not any(n["kind"] == "topic" for n in g.nodes.values())
+    assert not any(e["kind"] in ("about", "subtopic_of") for e in g.edges)
+    w = g.nodes["w:arxiv:2611.00001"]
+    assert "topic" not in w
+    assert "p:foo/bar" in g.nodes
+    assert any(e["kind"] == "uses" for e in g.edges)
+    assert "u:arxiv:2611.00001:2026-12-05" in g.nodes
+    assert any(e["kind"] == "updates" for e in g.edges)
+
+
+def test_old_flat_topics_create_no_topic_node():
+    g = Graph()
+    merge_day(g, "2026-12-01", "2026-12-01", [_item(topics=["mlip"])])
+    assert not any(n["kind"] == "topic" for n in g.nodes.values())
+    assert not any(e["kind"] == "about" for e in g.edges)
+
+
 def test_same_work_twice_same_day_one_node_no_dup_edges():
     g = Graph()
-    it = _item(topics=["mlip"])
+    it = _item(topic_path=["MLIP"])
     merge_day(g, "2026-12-01", "2026-12-01", [it, dict(it)])
     assert len([i for i in g.nodes if i.startswith("w:")]) == 1
     keys = [(e["kind"], e["src"], e["dst"], e["day"]) for e in g.edges]

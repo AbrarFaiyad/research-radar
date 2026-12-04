@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 _PRIORITY = ("arxiv", "doi", "gh", "pypi", "url", "title")
 _ARXIV = re.compile(r"arxiv\.org/(?:abs|pdf|html)/([^\s?#]+?)(?:v\d+)?(?:\.pdf)?(?:[?#].*)?$", re.I)
+MAX_DEPTH = 3
 
 
 class GraphCorrupt(Exception):
@@ -117,6 +119,89 @@ def _item_urls(item: dict) -> list[str]:
     return [u for u in urls if isinstance(u, str) and u]
 
 
+def topic_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", norm_topic(name)).strip("-")
+
+
+def ensure_path(
+    g: Graph, path: list[str], touch: Callable[[str, dict], None] | None = None
+) -> tuple[str | None, list[tuple[str, str]]]:
+    """Create the topic chain for `path`; return (leaf id, new (child, parent) pairs)."""
+    names: list[tuple[str, str]] = []
+    for raw in path:
+        slug = topic_slug(raw)
+        if slug:
+            names.append((raw.strip(), slug))
+    names = names[:MAX_DEPTH]
+    slugs: list[str] = []
+    pairs: list[tuple[str, str]] = []
+    parent = ""
+    for i, (raw, slug) in enumerate(names):
+        slugs.append(slug)
+        nid = "t:" + "/".join(slugs)
+        if nid not in g.nodes:
+            node = {
+                "kind": "topic",
+                "label": raw[:1].upper() + raw[1:],
+                "parent": parent,
+                "depth": i + 1,
+            }
+            if touch is not None:
+                touch(nid, node)
+            else:
+                g.nodes[nid] = node
+            if parent:
+                pairs.append((nid, parent))
+        parent = nid
+    return (parent or None), pairs
+
+
+def set_work_topic(g: Graph, work_id: str, leaf_id: str) -> None:
+    g.nodes[work_id]["topic"] = leaf_id
+
+
+def clear_topics(g: Graph) -> None:
+    for nid in [i for i, n in g.nodes.items() if n.get("kind") == "topic"]:
+        del g.nodes[nid]
+    g.edges[:] = [e for e in g.edges if e["kind"] not in ("about", "subtopic_of")]
+    for n in g.nodes.values():
+        if n.get("kind") == "work":
+            n.pop("topic", None)
+
+
+def tree_lines(g: Graph) -> list[str]:
+    topics = {i: n for i, n in g.nodes.items() if n.get("kind") == "topic"}
+    if not topics:
+        return []
+    direct: dict[str, int] = {}
+    for n in g.nodes.values():
+        if n.get("kind") == "work" and n.get("topic") in topics:
+            direct[n["topic"]] = direct.get(n["topic"], 0) + 1
+    children: dict[str, list[str]] = {}
+    roots: list[str] = []
+    for nid, n in topics.items():
+        parent = n.get("parent") or ""
+        if parent in topics:
+            children.setdefault(parent, []).append(nid)
+        else:
+            roots.append(nid)
+
+    def count(nid: str) -> int:
+        return direct.get(nid, 0) + sum(count(c) for c in children.get(nid, []))
+
+    out: list[str] = []
+
+    def emit(nids: list[str], indent: int) -> None:
+        for nid in sorted(nids, key=lambda i: (-count(i), topics[i]["label"])):
+            n = count(nid)
+            unit = "work" if n == 1 else "works"
+            out.append(f"{'  ' * indent}- {topics[nid]['label']} ({n} {unit})")
+            emit(children.get(nid, []), indent + 1)
+
+    emit(roots, 0)
+    return out
+
+
 def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
     touched: dict[str, dict] = {}
     new_edges: list[dict] = []
@@ -171,14 +256,14 @@ def merge_day(g: Graph, day: str, folder: str, items: list[dict]) -> dict:
             node["folders"].append(folder)
         touch(wid, node)
 
-        for raw in item.get("topics") or []:
-            name = norm_topic(raw)
-            if not name:
-                continue
-            tid = "t:" + name
-            if tid not in g.nodes:
-                touch(tid, {"kind": "topic", "label": name, "name": name})
-            edge("about", wid, tid)
+        path = item.get("topic_path")
+        if isinstance(path, list):
+            leaf, pairs = ensure_path(g, [p for p in path if isinstance(p, str)], touch)
+            for child, parent in pairs:
+                edge("subtopic_of", child, parent)
+            if leaf:
+                set_work_topic(g, wid, leaf)
+                edge("about", wid, leaf)
 
         for k in sorted(keys):
             if k.startswith(("gh:", "pypi:")) and wid != "w:" + k:
@@ -200,6 +285,37 @@ def covered_lines(g: Graph, limit: int) -> list[str]:
     works = [n for i, n in g.nodes.items() if i.startswith("w:")]
     works.sort(key=lambda n: (n["last"], n["first"]), reverse=True)
     return [f"- {n['title']} (first covered {n['first']}): {n['url']}" for n in works[:limit]]
+
+
+def carry_topics(old: Graph, new: Graph) -> None:
+    """Keep the topic tree from `old` in `new`: topic nodes, subtopic_of edges, and the
+    topic and about edge of every work present in both maps."""
+    for nid, node in old.nodes.items():
+        if node.get("kind") == "topic":
+            new.nodes[nid] = dict(node)
+    have = {(e["src"], e["dst"]) for e in new.edges if e["kind"] == "subtopic_of"}
+    for e in old.edges:
+        if e["kind"] == "subtopic_of" and (e["src"], e["dst"]) not in have:
+            new.edges.append(dict(e))
+            have.add((e["src"], e["dst"]))
+    shared = [
+        wid
+        for wid, node in new.nodes.items()
+        if node.get("kind") == "work" and old.nodes.get(wid, {}).get("kind") == "work"
+    ]
+    old_about: dict[str, list[dict]] = {}
+    for e in old.edges:
+        if e["kind"] == "about":
+            old_about.setdefault(e["src"], []).append(e)
+    placed = {w for w in shared if w in old_about or "topic" in old.nodes[w]}
+    new.edges[:] = [e for e in new.edges if not (e["kind"] == "about" and e["src"] in placed)]
+    for wid in placed:
+        topic = old.nodes[wid].get("topic")
+        if topic:
+            new.nodes[wid]["topic"] = topic
+        else:
+            new.nodes[wid].pop("topic", None)
+        new.edges.extend(dict(e) for e in old_about.get(wid, []) if e["dst"] in new.nodes)
 
 
 def rebuild(digests_dir: Path) -> Graph:

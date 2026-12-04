@@ -45,6 +45,7 @@ ACTIONS: dict[str, list[str]] = {
     "build-image": ["build", "--image"],
     "pull-demo-models": ["build", "--pull-models"],
     "graph-rebuild": ["graph", "--rebuild"],
+    "graph-classify": ["graph", "--classify"],
 }
 
 

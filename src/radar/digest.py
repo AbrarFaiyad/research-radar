@@ -54,7 +54,7 @@ CODEX_SCHEMA = {
                     "novelty",
                     "prior_title",
                     "whats_new",
-                    "topics",
+                    "topic_path",
                 ],
                 "properties": {
                     "post_ids": {"type": "array", "items": {"type": "integer"}},
@@ -97,7 +97,7 @@ CODEX_SCHEMA = {
                     "novelty": {"type": "string", "enum": ["new", "update", "repeat"]},
                     "prior_title": _S,
                     "whats_new": _S,
-                    "topics": {"type": "array", "items": _S},
+                    "topic_path": {"type": "array", "items": _S, "minItems": 1, "maxItems": 3},
                 },
             },
         },
@@ -167,7 +167,15 @@ def build_codex_task(
     lines = knowledge.covered_lines(graph, covered_limit) if graph is not None else []
     if lines:
         covered = "## Covered before\n\n" + "\n".join(lines) + "\n\n"
+    tree = ""
+    if graph is not None:
+        tree_lines = knowledge.tree_lines(graph)
+        if tree_lines:
+            tree = "## Topic tree\n\n" + "\n".join(tree_lines) + "\n\n"
+        else:
+            tree = "## Topic tree\n\nThe tree is empty. Start it with core topics for this reader's field.\n\n"
     return template.format(
+        tree=tree,
         covered=covered,
         today=(today or dt.date.today()).isoformat(),
         profile=profile.strip(),
