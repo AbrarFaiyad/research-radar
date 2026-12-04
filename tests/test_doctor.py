@@ -191,6 +191,8 @@ def test_actions_runner_keeps_secret_row(cfg, tmp_path):
     names = [c.name for c in run_checks(cfg, _builds_probes(tmp_path))]
     assert "Claude subscription token secret" in names
     assert not set(LOCAL_ROWS) & set(names)
+    secret = _by_name(run_checks(cfg, _builds_probes(tmp_path)))["Claude subscription token secret"]
+    assert "Daily builds tab" in secret.fix
 
 
 def test_wsl_probe_uses_argv_and_allowlisted_env(monkeypatch):

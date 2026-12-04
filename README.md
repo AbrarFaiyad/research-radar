@@ -332,7 +332,7 @@ A day that was skipped or failed can be published again with **Publish podcast**
 
 ## Daily builds
 
-Reading about a package is not the same as using it. Once a day, Research Radar picks one open-source item from the digest. Claude then builds a very small, complete demo notebook with it. The build uses your Claude subscription in three passes: Sonnet plans, Haiku implements, and Sonnet reviews. Each pass uses the latest model of its family. The notebook is a learning kit that shows what the package is for and how to go from a blank folder to a result.
+Reading about a package is not the same as using it. Once a day, Research Radar picks one open-source item from the digest. Claude then builds a very small, complete demo notebook with it. The build uses your Claude subscription in three passes. On this PC (the local runner), Haiku plans and implements, and Sonnet reviews. On GitHub Actions, Sonnet plans, Haiku implements, and Sonnet reviews. Each pass uses the latest model of its family. The notebook is a learning kit that shows what the package is for and how to go from a blank folder to a result.
 
 By default the build runs in a Docker container on your PC. It can instead run on GitHub Actions, which installs nothing locally. The sections below describe the GitHub Actions flow unless they say local. Builds are published to one public GitHub repo. The feature is off by default.
 
@@ -362,7 +362,7 @@ By default, the build starts as soon as Codex finishes the digest. It runs along
 
 In Settings you can instead run builds on their own schedule, at a time you choose. That build uses the latest finished digest of the day and skips if there is none. If the daily run is still going at that time, the build waits for it for up to two hours.
 
-The build takes the highest-ranked digest item that has a code link, an OSI-approved license, and a demo that runs on a CPU in about 10 minutes. It skips packages it has already built. If no item qualifies, the day is recorded as skipped.
+The build takes the highest-ranked digest item that has a code link and an open-source license, and whose hardware needs fit the runner. The local runner can build CPU, GPU (up to 16 GB) and LLM items; GitHub Actions builds CPU items only. It skips packages it has already built. If no item qualifies, the day is recorded as skipped.
 
 ### Safety model
 
@@ -386,7 +386,7 @@ The scan has limits. It cannot detect data deliberately hidden in image pixels. 
 
 `runner = "local"` is the default under `[builds]`. The build runs in a Docker container on this PC, and the demo's LLM calls go to Ollama on this PC. Claude runs inside the container with your subscription token. Build code from public repos shares that container with the token. You can revoke the token any time in your Claude account.
 
-1. Install WSL2. In an admin terminal run `wsl --install`, then reboot.
+1. Install WSL2. In an admin terminal run `wsl --install`, then reboot. WSL2 gives Docker about half of your RAM by default. Raise it with `memory=24GB` under `[wsl2]` in `%UserProfile%\.wslconfig`, or lower Container memory in Settings.
 2. Install Docker Desktop and start it.
 3. In the panel, open the Daily builds tab. Press **Build image**, then **Pull models**. Both can take a while.
 4. The local runner still publishes to a public GitHub repo, so you need one with `main` as its default branch, `gh` signed in with the `workflow` scope (`gh auth refresh -s workflow`), and the repo, git name, and GitHub noreply email entered in Settings. Then, on the Daily builds tab, run `claude setup-token` on your PC, paste the token into Claude subscription token, and press **Save token**. It goes into Windows Credential Manager. Press **Set up repo** to write the publish workflow into the repo.

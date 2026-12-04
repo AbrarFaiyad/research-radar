@@ -367,7 +367,7 @@ def _builds_checks(cfg: Config, p: Probes) -> list[Check]:
             "Claude subscription token secret",
             names is not None and "CLAUDE_CODE_OAUTH_TOKEN" in names,
             "CLAUDE_CODE_OAUTH_TOKEN stored in the repo",
-            "run claude setup-token on your PC and paste the token on the Setup tab",
+            "run claude setup-token on your PC and paste the token on the Daily builds tab",
             action="builds-key",
         )
     )

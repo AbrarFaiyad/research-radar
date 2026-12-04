@@ -218,7 +218,7 @@ SCHEMA: tuple[Field, ...] = (
         "demo_model_small",
         "str",
         "Smaller model for GPU + LLM days",
-        help="An Ollama model name, used when the GPU is also busy with the digest model.",
+        help="An Ollama model for days that need both the GPU and an LLM; it leaves GPU memory for the demo.",
     ),
     Field(
         "builds", "demo_ctx", "int", "Context size for the demo model", 2048, 131072, advanced=True
