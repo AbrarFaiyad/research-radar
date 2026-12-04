@@ -49,9 +49,9 @@ Fields:
   - novelty: "new", "update", or "repeat", as described in Step 1.
   - prior_title: for "update" or "repeat", the title of the covered work exactly as listed under "Covered before"; otherwise an empty string.
   - whats_new: for "update", 1 to 2 sentences on what changed since the earlier coverage; otherwise an empty string.
-  - topics: 2 to 5 short lowercase topic names for the work (for example "machine-learned potentials").
+  - topic_path: where the work sits in the reader's topic tree, from core topic to most specific: 1 to 3 short names, for example ["Machine-learned potentials", "Foundation models"]. Reuse names from the "Topic tree" section exactly. Add a new branch only when nothing fits, and a new core topic only when the tree has fewer than 8 core topics. Core topics are broad areas of the field, not single papers.
 - podcast_focus: 2 to 4 sentences telling a podcast host what to emphasize: which items lead, the how and why of each, and the takeaways for this reader.
 
-{covered}## Candidates
+{tree}{covered}## Candidates
 
 {items}

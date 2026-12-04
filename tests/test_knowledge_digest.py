@@ -2,7 +2,13 @@ import datetime as dt
 import json
 
 from radar import knowledge
-from radar.digest import apply_novelty, build_codex_task, render_markdown, run_digest
+from radar.digest import (
+    CODEX_SCHEMA,
+    apply_novelty,
+    build_codex_task,
+    render_markdown,
+    run_digest,
+)
 from radar.models import RawPost, Verdict
 from tests.test_digest_podcast import FAKE_RESULT
 
@@ -20,7 +26,7 @@ def _item(**kw):
         novelty="new",
         prior_title="",
         whats_new="",
-        topics=["mlip"],
+        topic_path=["MLIP"],
     )
     return {**base, **kw}
 
@@ -306,3 +312,70 @@ def test_graph_rebuild_command(cfg, capsys):
     g = _map(cfg)
     assert f"{len(g.nodes)} nodes" in out and f"{len(g.edges)} edges" in out
     assert [n for n in g.nodes if n.startswith("w:")] == ["w:gh:example/matcalc"]
+
+
+def test_schema_requires_topic_path_and_drops_topics():
+    item = CODEX_SCHEMA["properties"]["items"]["items"]
+    assert "topic_path" in item["required"] and "topics" not in item["required"]
+    assert "topics" not in item["properties"]
+    assert item["properties"]["topic_path"] == {
+        "type": "array",
+        "items": {"type": "string"},
+        "minItems": 1,
+        "maxItems": 3,
+    }
+
+
+def test_task_outlines_existing_tree(cfg, store):
+    g = knowledge.Graph()
+    knowledge.merge_day(g, "2026-12-01", "f", [_item(topic_path=["MLIP", "Foundation"])])
+    _post(store)
+    task = build_codex_task(store.saved_posts(), "p", _template(cfg), 5, 15, graph=g)
+    assert "## Topic tree" in task
+    assert "- MLIP (1 works)\n  - Foundation (1 works)" in task
+
+
+def test_task_says_tree_empty_and_omits_section_without_map(cfg, store):
+    _post(store)
+    rows = store.saved_posts()
+    empty = build_codex_task(rows, "p", _template(cfg), 5, 15, graph=knowledge.Graph())
+    assert "## Topic tree\n\nThe tree is empty. Start it with core topics" in empty
+    assert "## Topic tree" not in build_codex_task(rows, "p", _template(cfg), 5, 15)
+
+
+def test_disabled_knowledge_sends_no_topic_tree(cfg, store):
+    _graph_file(cfg)
+    cfg.knowledge.enabled = False
+    _post(store)
+    seen = {}
+    run_digest(
+        cfg, store, runner=_runner_for(_result(_item()), seen), log=lambda s: None, today=TODAY
+    )
+    assert "## Topic tree" not in seen["task"]
+
+
+def test_codex_topic_path_places_work_in_map_tree(cfg, store):
+    _graph_file(cfg)
+    _post(store)
+    item = _item(
+        title="Fresh",
+        primary_url="https://x.org/fresh",
+        code_url="",
+        sources=[],
+        topic_path=["ML potentials", "Foundation models"],
+    )
+    res = run_digest(cfg, store, runner=_runner_for(_result(item)), log=lambda s: None, today=TODAY)
+    g = _map(cfg)
+    work = next(n for i, n in g.nodes.items() if i.startswith("w:") and n.get("title") == "Fresh")
+    assert work["topic"] == "t:ml-potentials/foundation-models"
+    delta = json.loads((res.folder / "graph_delta.json").read_text(encoding="utf-8"))
+    ids = {n["id"] for n in delta["nodes"]}
+    assert {"t:ml-potentials", "t:ml-potentials/foundation-models"} <= ids
+
+
+def test_prompt_template_asks_for_topic_path_and_formats(cfg, store):
+    template = _template(cfg)
+    assert "topic_path:" in template and "topics:" not in template
+    _post(store)
+    task = build_codex_task(store.saved_posts(), "p", template, 5, 15, graph=knowledge.Graph())
+    assert "{tree}" not in task and "{covered}" not in task
