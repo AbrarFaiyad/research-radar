@@ -414,6 +414,8 @@ The radar remembers every work it has covered. Each digest adds its kept items t
 
 The map holds only public fields: titles, links, topics, and dates. If the file is unreadable, the digest still runs and the map is left alone. To rebuild it from the digest folders, press Rebuild map on the Digests tab or run `radar graph --rebuild`. Turn it off with `enabled = false` under `[knowledge]` in Settings.
 
+Covered works also sit in a topic tree of core topics and subtopics, which each digest's Codex run extends. Press Reorganize topics on the Digests tab (or run `radar graph --classify`) to have one Codex run sort every covered work into a fresh tree; a rebuild keeps the existing tree.
+
 ## Customizing the field
 
 The [setup wizard](#setup-wizard) writes `config/field_profile.md` (core topics, adjacent topics, and what to skip) and the `reader` line under `[profile]` in `config/config.toml`. You can rerun the wizard any time, or edit the profile directly on the Field profile tab and re-judge stored posts in one click. The local screen and Codex both use this profile.

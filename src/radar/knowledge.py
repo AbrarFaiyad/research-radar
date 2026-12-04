@@ -193,7 +193,9 @@ def tree_lines(g: Graph) -> list[str]:
 
     def emit(nids: list[str], indent: int) -> None:
         for nid in sorted(nids, key=lambda i: (-count(i), topics[i]["label"])):
-            out.append(f"{'  ' * indent}- {topics[nid]['label']} ({count(nid)} works)")
+            n = count(nid)
+            unit = "work" if n == 1 else "works"
+            out.append(f"{'  ' * indent}- {topics[nid]['label']} ({n} {unit})")
             emit(children.get(nid, []), indent + 1)
 
     emit(roots, 0)
@@ -283,6 +285,37 @@ def covered_lines(g: Graph, limit: int) -> list[str]:
     works = [n for i, n in g.nodes.items() if i.startswith("w:")]
     works.sort(key=lambda n: (n["last"], n["first"]), reverse=True)
     return [f"- {n['title']} (first covered {n['first']}): {n['url']}" for n in works[:limit]]
+
+
+def carry_topics(old: Graph, new: Graph) -> None:
+    """Keep the topic tree from `old` in `new`: topic nodes, subtopic_of edges, and the
+    topic and about edge of every work present in both maps."""
+    for nid, node in old.nodes.items():
+        if node.get("kind") == "topic":
+            new.nodes[nid] = dict(node)
+    have = {(e["src"], e["dst"]) for e in new.edges if e["kind"] == "subtopic_of"}
+    for e in old.edges:
+        if e["kind"] == "subtopic_of" and (e["src"], e["dst"]) not in have:
+            new.edges.append(dict(e))
+            have.add((e["src"], e["dst"]))
+    shared = [
+        wid
+        for wid, node in new.nodes.items()
+        if node.get("kind") == "work" and old.nodes.get(wid, {}).get("kind") == "work"
+    ]
+    old_about: dict[str, list[dict]] = {}
+    for e in old.edges:
+        if e["kind"] == "about":
+            old_about.setdefault(e["src"], []).append(e)
+    placed = {w for w in shared if w in old_about or "topic" in old.nodes[w]}
+    new.edges[:] = [e for e in new.edges if not (e["kind"] == "about" and e["src"] in placed)]
+    for wid in placed:
+        topic = old.nodes[wid].get("topic")
+        if topic:
+            new.nodes[wid]["topic"] = topic
+        else:
+            new.nodes[wid].pop("topic", None)
+        new.edges.extend(dict(e) for e in old_about.get(wid, []) if e["dst"] in new.nodes)
 
 
 def rebuild(digests_dir: Path) -> Graph:

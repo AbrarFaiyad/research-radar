@@ -256,7 +256,7 @@ def test_tree_lines_counts_descendants_and_indents():
     assert tree_lines(g) == [
         "- MLIP (3 works)",
         "  - Foundation (2 works)",
-        "- Molten salts (1 works)",
+        "- Molten salts (1 work)",
     ]
     assert tree_lines(Graph()) == []
 

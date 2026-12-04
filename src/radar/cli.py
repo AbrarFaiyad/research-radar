@@ -308,9 +308,25 @@ def cmd_graph(cfg, args) -> int:
     from . import knowledge
 
     path = cfg.data_dir / "knowledge_graph.json"
+    if args.classify:
+        from . import topic_tree
+
+        with RunLock(cfg, owner="graph"):
+            try:
+                core, placed = topic_tree.classify(cfg)
+            except RuntimeError as e:
+                raise UserError(str(e)) from None
+        print(f"topic tree: {core} core topics, {placed} works placed")
+        return 0
     if args.rebuild:
         with RunLock(cfg, owner="graph"):
+            try:
+                old = knowledge.Graph.load(path)
+            except knowledge.GraphCorrupt:
+                old = None
             g = knowledge.rebuild(cfg.digests_dir)
+            if old is not None:
+                knowledge.carry_topics(old, g)
             g.save(path)
     else:
         try:
@@ -738,6 +754,11 @@ def build_parser() -> argparse.ArgumentParser:
     gr = sub.add_parser("graph", help="show or rebuild the knowledge map of covered works")
     gr.add_argument(
         "--rebuild", action="store_true", help="rebuild the map from every digest folder"
+    )
+    gr.add_argument(
+        "--classify",
+        action="store_true",
+        help="sort every covered work into core topics and subtopics (one Codex run)",
     )
     pc = sub.add_parser("podcast", help="(re)generate the NotebookLM podcast for a digest")
     pc.add_argument(

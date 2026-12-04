@@ -332,7 +332,7 @@ def test_task_outlines_existing_tree(cfg, store):
     _post(store)
     task = build_codex_task(store.saved_posts(), "p", _template(cfg), 5, 15, graph=g)
     assert "## Topic tree" in task
-    assert "- MLIP (1 works)\n  - Foundation (1 works)" in task
+    assert "- MLIP (1 work)\n  - Foundation (1 work)" in task
 
 
 def test_task_says_tree_empty_and_omits_section_without_map(cfg, store):

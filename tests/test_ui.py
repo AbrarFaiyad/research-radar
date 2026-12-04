@@ -562,3 +562,15 @@ def test_graph_rebuild_job_and_button(client):
     digests = html.split('<section id="digests"', 1)[1].split("</section>", 1)[0]
     assert "Rebuild map" in digests and 'id="g-rebuild"' in digests
     assert '"graph-rebuild"' in html
+
+
+def test_graph_classify_job_and_button(client):
+    from radar.ui.jobs import ACTIONS
+
+    assert ACTIONS["graph-classify"] == ["graph", "--classify"]
+    assert client.post("/api/jobs", json={"action": "graph-classify"}, headers=H).status_code == 200
+    assert client.runner.started[-1][0] == "graph-classify"
+    html = _page()
+    digests = html.split('<section id="digests"', 1)[1].split("</section>", 1)[0]
+    assert 'id="g-classify"' in html and "Reorganize topics" in digests
+    assert '"graph-classify"' in html
