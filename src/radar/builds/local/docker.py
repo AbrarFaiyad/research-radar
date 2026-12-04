@@ -140,6 +140,26 @@ def run_argv(
     return argv
 
 
+def prune_old_images(run: DockerFn | None = None) -> int:
+    """Remove radar-build images other than the current one. Returns how many were removed."""
+    try:
+        proc = _fn(run)(
+            ["images", "--format", "{{.Repository}}:{{.Tag}}", "radar-build"], DOCKER_TIMEOUT_S
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    if proc.returncode != 0:
+        return 0
+    current = image_tag()
+    removed = 0
+    for tag in proc.stdout.split():
+        if tag == current or not tag.startswith("radar-build:"):
+            continue
+        if _ok(run, ["rmi", tag]):
+            removed += 1
+    return removed
+
+
 def remove_leftovers(run: DockerFn | None = None) -> int:
     """Remove containers an earlier crashed build left behind. Returns how many."""
     try:

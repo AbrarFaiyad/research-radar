@@ -621,11 +621,16 @@ class FakeLocal:
         find_exc=None,
         publish=(88, "published", ""),
         events=None,
+        build_exc=None,
+        publish_workflow=True,
+        publish_workflow_exc=None,
     ):
         self.docker, self.image, self.token, self.model = docker, image, token, model
         self.run, self.run_exc, self.kit, self.push_exc = run, run_exc, kit, push_exc
         self.dispatch_exc, self.find_exc = dispatch_exc, find_exc
         self.publish = publish
+        self.build_exc = build_exc
+        self.publish_workflow, self.publish_workflow_exc = publish_workflow, publish_workflow_exc
         self.calls = []
         self.events = events if events is not None else []
 
@@ -636,6 +641,20 @@ class FakeLocal:
     def image_present(self):
         self.calls.append(("image_present",))
         return self.image
+
+    def build_image(self):
+        self.calls.append(("build_image",))
+        if self.build_exc:
+            raise self.build_exc
+
+    def prune_images(self):
+        self.calls.append(("prune_images",))
+
+    def publish_workflow_installed(self, cfg):
+        self.calls.append(("publish_workflow_installed",))
+        if self.publish_workflow_exc:
+            raise self.publish_workflow_exc
+        return self.publish_workflow
 
     def get_token(self):
         self.calls.append(("get_token",))
@@ -720,7 +739,11 @@ def leftover_scratch(cfg):
     ("fake", "reason", "called"),
     [
         (FakeLocal(docker=False), "Docker is not running", ["available"]),
-        (FakeLocal(image=False), "build image missing", ["available", "image_present"]),
+        (
+            FakeLocal(image=False, build_exc=RuntimeError("could not build the image")),
+            "build image missing",
+            ["available", "image_present", "build_image"],
+        ),
         (FakeLocal(token=None), "Claude token not stored", ["available", "image_present"]),
         (FakeLocal(token="  "), "Claude token not stored", ["available", "image_present"]),
         (
@@ -740,6 +763,34 @@ def test_docker_down_skips_before_claude(local_cfg, digest, result, fake, reason
     data = json.loads((digest / "build.json").read_text("utf-8"))
     assert (data["status"], data["reason"], data["runner"]) == ("skipped", reason, "local")
     assert history(local_cfg) == {"published": [], "attempts": []}
+
+
+def test_missing_image_is_built_then_pruned(local_cfg, digest, result):
+    events = []
+    fake = FakeLocal(image=False, events=events)
+    logs = []
+    rec = go_local(local_cfg, digest, result, fake, log=logs.append)
+    assert rec.status == "published"
+    names = fake.names()
+    assert names[:5] == ["available", "image_present", "build_image", "prune_images", "get_token"]
+    assert names.index("prune_images") < names.index("run_local")
+    assert "builds: phase image" in logs
+
+
+def test_publish_workflow_missing_skips_before_the_build(local_cfg, digest, result):
+    fake = FakeLocal(publish_workflow=False)
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("skipped", "publish workflow missing")
+    assert fake.names()[-1] == "publish_workflow_installed"
+    assert "run_local" not in fake.names() and "push_incoming" not in fake.names()
+    assert records(local_cfg)["status"] == "skipped"
+
+
+def test_publish_workflow_check_that_raises_skips(local_cfg, digest, result):
+    fake = FakeLocal(publish_workflow_exc=RuntimeError("gh unreachable"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason) == ("skipped", "publish workflow missing")
+    assert "run_local" not in fake.names()
 
 
 @pytest.mark.parametrize(
@@ -790,6 +841,7 @@ def test_local_publish_records_runner_and_url(local_cfg, digest, result):
         "available",
         "image_present",
         "get_token",
+        "publish_workflow_installed",
         "run_local",
         "prepare_kit",
         "push_incoming",
@@ -799,7 +851,7 @@ def test_local_publish_records_runner_and_url(local_cfg, digest, result):
     ]
     assert ("start_publish", rec.folder, SHA) in fake.calls
     assert "delete_incoming" not in fake.names()
-    assert fake.calls[4][1] == run_mod.scratch_dir(local_cfg, rec.folder)
+    assert fake.calls[5][1] == run_mod.scratch_dir(local_cfg, rec.folder)
     # the building record was on disk before the build started
     building = next(e[1] for e in events if isinstance(e, tuple))
     assert (building["status"], building["runner"], building["run_id"]) == (

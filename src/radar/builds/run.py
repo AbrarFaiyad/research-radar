@@ -56,6 +56,7 @@ TEMPLATE_RE = re.compile(r"\{\{(DAY|FIELD_PROFILE|ITEM_JSON|HARDWARE)\}\}")
 # Local runner: fixed phrases for skips (before any Claude turn) and failures
 DOCKER_DOWN = "Docker is not running"
 NO_IMAGE = "build image missing"
+NO_PUBLISH_WORKFLOW = "publish workflow missing"
 NO_TOKEN = runner_module.NO_TOKEN  # "Claude token not stored"
 NO_MODEL = "demo model not available"
 LEAK_BLOCKED = "leak scan blocked the build"
@@ -136,6 +137,18 @@ class LocalSteps:
     @staticmethod
     def remove_leftovers() -> int:
         return docker_module.remove_leftovers()
+
+    @staticmethod
+    def publish_workflow_installed(cfg) -> bool:
+        return publish_module.workflow_installed(cfg)
+
+    @staticmethod
+    def build_image() -> None:
+        return docker_module.build_image()
+
+    @staticmethod
+    def prune_images() -> None:
+        docker_module.prune_old_images()
 
 
 def render_prompt(template: str, day: str, item: dict, profile: str, *, hardware: str) -> str:
@@ -255,18 +268,30 @@ def _save(
     log(f"builds: {record.status}" + (f" ({record.reason})" if record.reason else ""))
 
 
-def _local_preflight(cfg, hardware: str, local) -> str:
+def _local_preflight(cfg, hardware: str, local, log: Callable = print) -> str:
     """The skip reason when this PC cannot build today, else "". Runs before any Claude turn."""
     if not local.available():
         return DOCKER_DOWN
     if not local.image_present():
-        return NO_IMAGE
+        log("builds: phase image")
+        try:
+            local.build_image()
+        except Exception:  # noqa: BLE001 - a failed image build is a skip, not a crash
+            return NO_IMAGE
+        with contextlib.suppress(Exception):  # old images are only cleaned up, best effort
+            local.prune_images()
     try:
         stored = bool((local.get_token() or "").strip())
     except Exception:  # noqa: BLE001 - an unreadable Credential Manager is a missing token
         stored = False
     if not stored:
         return NO_TOKEN
+    try:
+        published = bool(local.publish_workflow_installed(cfg))
+    except Exception:  # noqa: BLE001 - a check that cannot be made counts as missing
+        published = False
+    if not published:
+        return NO_PUBLISH_WORKFLOW
     model = DEMO_MODELS.get(hardware)
     if model:
         try:
@@ -464,7 +489,7 @@ def run_build(
 
     if on_pc:
         try:
-            why = _local_preflight(cfg, hardware, local)
+            why = _local_preflight(cfg, hardware, local, log)
         except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
             log(f"builds: local build crashed: {exc.__class__.__name__}")
             return finish("failed", LOCAL_FAILED)

@@ -45,6 +45,7 @@ class Probes:
     repo_visibility: Callable[[str], str | None] = lambda repo: _repo_visibility(repo)
     gh_scopes: Callable[[], set[str] | None] = lambda: _gh_scopes()
     workflow_installed: Callable[[str], bool] = lambda repo: _workflow_installed(repo)
+    incoming_installed: Callable[[str], bool] = lambda repo: _incoming_installed(repo)
     secret_names: Callable[[str], set[str] | None] = lambda repo: _secret_names(repo)
     playwright_dir: Path = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
     # Local sandbox builds (runner = "local").
@@ -160,14 +161,22 @@ def _gh_scopes() -> set[str] | None:
     return scopes
 
 
-def _workflow_installed(repo: str) -> bool:
+def _workflow_file_installed(repo: str, name: str) -> bool:
     from .builds import actions
 
     try:
-        proc = actions.gh(["api", f"repos/{repo}/contents/.github/workflows/build.yml"], timeout=30)
+        proc = actions.gh(["api", f"repos/{repo}/contents/.github/workflows/{name}"], timeout=30)
     except (OSError, subprocess.SubprocessError):
         return False
     return proc.returncode == 0
+
+
+def _workflow_installed(repo: str) -> bool:
+    return _workflow_file_installed(repo, "build.yml")
+
+
+def _incoming_installed(repo: str) -> bool:
+    return _workflow_file_installed(repo, "incoming.yml")
 
 
 def _secret_names(repo: str) -> set[str] | None:
@@ -329,11 +338,23 @@ def _builds_checks(cfg: Config, p: Probes) -> list[Check]:
             action="https://github.com/new",
         )
     )
+    installed = bool(repo) and p.workflow_installed(repo)
+    detail = ".github/workflows/build.yml"
+    if cfg.builds.runner == "local":
+        # the PC publishes through incoming.yml as well, so both workflows must be on main
+        incoming = bool(repo) and _safe(p.incoming_installed, repo)
+        missing = [n for n, ok in (("build.yml", installed), ("incoming.yml", incoming)) if not ok]
+        installed = not missing
+        detail = (
+            ".github/workflows/build.yml and incoming.yml"
+            if installed
+            else f"{' and '.join(missing)} missing"
+        )
     out.append(
         Check(
             "workflow installed",
-            bool(repo) and p.workflow_installed(repo),
-            ".github/workflows/build.yml",
+            installed,
+            detail,
             "press Set up repo in the panel (radar build --init-repo)",
             action="build-init-repo",
         )

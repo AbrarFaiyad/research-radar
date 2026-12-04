@@ -11,6 +11,7 @@ from radar.builds.local.docker import (
     gpu_visible,
     image_present,
     image_tag,
+    prune_old_images,
     remove_leftovers,
     run_argv,
 )
@@ -135,6 +136,20 @@ def test_remove_leftovers_filters_label():
     assert remove_leftovers(f) == 2
     assert f.calls[0] == ["ps", "-aq", "--filter", "label=radar-build=1"]
     assert f.calls[1] == ["rm", "-f", "abc", "def"]
+
+
+def test_prune_old_images_removes_only_other_tags():
+    current = image_tag()
+    f = Fake(cp(0, f"radar-build:old1\n{current}\nradar-build:old2\n"), cp(0), cp(1))
+    assert prune_old_images(f) == 1
+    assert f.calls[0] == ["images", "--format", "{{.Repository}}:{{.Tag}}", "radar-build"]
+    assert f.calls[1:] == [["rmi", "radar-build:old1"], ["rmi", "radar-build:old2"]]
+
+
+def test_prune_old_images_listing_failure_removes_nothing():
+    f = Fake(cp(1, "radar-build:old1\n"))
+    assert prune_old_images(f) == 0
+    assert len(f.calls) == 1
 
 
 def test_remove_leftovers_none():

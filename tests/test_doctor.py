@@ -82,6 +82,7 @@ def _builds_probes(tmp_path, **kw):
         "repo_visibility": lambda repo: "PUBLIC",
         "gh_scopes": lambda: {"repo", "workflow"},
         "workflow_installed": lambda repo: True,
+        "incoming_installed": lambda repo: True,
         "secret_names": lambda repo: {"CLAUDE_CODE_OAUTH_TOKEN"},
         "wsl_installed": lambda: True,
         "docker_up": lambda: True,
@@ -266,6 +267,24 @@ def test_workflow_check_offers_repo_setup(cfg, tmp_path):
     assert not c.ok and c.action == "build-init-repo"
 
 
+def test_local_workflow_check_needs_incoming_too(cfg, tmp_path):
+    cfg.builds.enabled, cfg.builds.repo, cfg.builds.runner = True, "someone/daily-builds", "local"
+    by = _by_name(run_checks(cfg, _builds_probes(tmp_path, incoming_installed=lambda r: False)))
+    assert not by["workflow installed"].ok
+    assert "incoming.yml" in by["workflow installed"].detail
+    both = _by_name(run_checks(cfg, _builds_probes(tmp_path)))["workflow installed"]
+    assert both.ok and "incoming.yml" in both.detail
+
+
+def test_actions_workflow_check_ignores_incoming(cfg, tmp_path):
+    _on(cfg)
+    seen = []
+    probes = _builds_probes(tmp_path, incoming_installed=lambda r: seen.append(r) or False)
+    c = _by_name(run_checks(cfg, probes))["workflow installed"]
+    assert c.ok and c.detail == ".github/workflows/build.yml"
+    assert seen == []
+
+
 def test_key_secret_check_offers_add_key(cfg, tmp_path):
     _on(cfg)
     for names in (set(), {"OTHER"}, None):
@@ -323,7 +342,9 @@ def test_default_probes_use_gh_with_minimal_env(monkeypatch):
     assert doctor._secret_names("o/r") == {"CLAUDE_CODE_OAUTH_TOKEN"}
     assert doctor._repo_visibility("o/r") == "PUBLIC"
     assert doctor._workflow_installed("o/r") is True
+    assert doctor._incoming_installed("o/r") is True
     assert ["api", "repos/o/r/contents/.github/workflows/build.yml"] in calls
+    assert ["api", "repos/o/r/contents/.github/workflows/incoming.yml"] in calls
 
 
 def test_default_probes_fail_closed(monkeypatch):
