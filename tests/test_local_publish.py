@@ -9,6 +9,7 @@ from radar.builds.actions import ActionsError
 from radar.builds.local import publish
 
 FOLDER = "2026-12-01_numpy_array-basics"
+SHA = "0123456789abcdef0123456789abcdef01234567"
 NAME = "Fake Owner"
 EMAIL = "1234+fakeowner@users.noreply.github.com"
 SINCE = dt.datetime(2026, 12, 1, 10, 0, tzinfo=dt.UTC)
@@ -61,6 +62,8 @@ class FakeGit:
             return done(
                 out=b"incoming/status.json\nincoming/work/demo.py\n" if sub else b"",
             )
+        if verb == "rev-parse":
+            return done(out=f"{SHA}\n".encode())
         return done()
 
     def verbs(self):
@@ -76,6 +79,7 @@ VERBS = {
     "commit",
     "log",
     "diff-tree",
+    "rev-parse",
     "push",
 }
 
@@ -121,7 +125,8 @@ def test_leak_free_blocks_unreadable_or_odd_kit(pcfg, tmp_path):
 
 def test_push_incoming_branch_and_identity(pcfg, tmp_path):
     git = FakeGit()
-    publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git)
+    sha = publish.push_incoming(pcfg, FOLDER, good_kit(pcfg, tmp_path), git=git)
+    assert sha == SHA and len(sha) == 40
     flat = [" ".join(a for a in args if not a.startswith(("-c",))) for args, _ in git.calls]
     assert any(f"checkout --quiet --orphan incoming/{FOLDER}" in f for f in flat)
     pushes = [args for args, _ in git.calls if "push" in args]
@@ -142,12 +147,14 @@ def test_push_incoming_branch_and_identity(pcfg, tmp_path):
 
 
 def runs_gh(*statuses):
-    runs = [{"databaseId": i, "status": st} for i, st in enumerate(statuses, 1)]
+    runs = [
+        {"databaseId": i, "displayTitle": f"publish {FOLDER}", "status": st}
+        for i, st in enumerate(statuses, 1)
+    ]
 
     def gh(args, *, input=None, timeout=60):
         assert args[:2] == ["run", "list"]
         assert args[args.index("--workflow") + 1] == "incoming.yml"
-        assert args[args.index("--branch") + 1] == f"incoming/{FOLDER}"
         return done_s(runs)
 
     return gh
@@ -251,8 +258,9 @@ def test_push_incoming_end_to_end_against_bare_origin(pcfg, tmp_path):
     origin = tmp_path / "origin.git"
     sh("init", "--bare", "-b", "main", str(origin), cwd=tmp_path)
     kit = good_kit(pcfg, tmp_path)
-    publish.push_incoming(pcfg, FOLDER, kit, remote_url=origin.as_posix())
+    sha = publish.push_incoming(pcfg, FOLDER, kit, remote_url=origin.as_posix())
     branch = f"incoming/{FOLDER}"
+    assert sha == sh("rev-parse", branch, cwd=origin).strip() and len(sha) == 40
     names = sh("ls-tree", "-r", "--name-only", branch, cwd=origin).split()
     assert names == ["incoming/status.json", "incoming/work/demo.py"]
     assert sh("log", "-1", "--format=%an <%ae>", branch, cwd=origin).strip() == f"{NAME} <{EMAIL}>"
@@ -343,7 +351,15 @@ def test_png_text_chunk_is_pushed_cleaned(pcfg, tmp_path):
 class FakeGh:
     def __init__(self, runs=None, view=None, jobs=None, result=None):
         self.runs = (
-            runs if runs is not None else [{"databaseId": 77, "createdAt": "2026-12-01T10:00:30Z"}]
+            runs
+            if runs is not None
+            else [
+                {
+                    "databaseId": 77,
+                    "displayTitle": f"publish {FOLDER}",
+                    "createdAt": "2026-12-01T10:00:30Z",
+                }
+            ]
         )
         self.view = view or {"status": "completed", "conclusion": "success"}
         self.jobs = jobs if jobs is not None else [{"name": "publish", "conclusion": "success"}]
@@ -371,18 +387,18 @@ def done_s(obj):
 
 
 def wait(pcfg, gh):
-    return publish.wait_publish(pcfg, FOLDER, SINCE, gh=gh, sleep=lambda s: None)
+    return publish.wait_publish(pcfg, FOLDER, 77, gh=gh, sleep=lambda s: None)
+
+
+def find(pcfg, gh):
+    return publish.find_run(pcfg, FOLDER, SINCE, gh=gh, sleep=lambda s: None)
 
 
 def test_wait_publish_maps_outcomes(pcfg):
-    gh = FakeGh()
-    assert wait(pcfg, gh) == (77, "published", "")
-    listed = gh.calls[0]
-    assert listed[listed.index("--workflow") + 1] == "incoming.yml"
-    assert listed[listed.index("--branch") + 1] == f"incoming/{FOLDER}"
+    assert wait(pcfg, FakeGh()) == ("published", "")
 
     ran = FakeGh(result={"status": "did_not_run", "folder": FOLDER, "run_id": 77})
-    assert wait(pcfg, ran) == (77, "did_not_run", "build did not run")
+    assert wait(pcfg, ran) == ("did_not_run", "build did not run")
 
     blocked = FakeGh(
         view={"status": "completed", "conclusion": "failure"},
@@ -397,7 +413,7 @@ def test_wait_publish_maps_outcomes(pcfg):
             }
         ],
     )
-    assert wait(pcfg, blocked) == (77, "blocked", "leak scan blocked the build")
+    assert wait(pcfg, blocked) == ("blocked", "leak scan blocked the build")
 
     failed = FakeGh(
         view={"status": "completed", "conclusion": "failure"},
@@ -409,16 +425,39 @@ def test_wait_publish_maps_outcomes(pcfg):
             }
         ],
     )
-    assert wait(pcfg, failed) == (77, "failed", "publish step failed")
+    assert wait(pcfg, failed) == ("failed", "publish step failed")
 
 
-def test_wait_publish_run_never_appears(pcfg):
-    assert wait(pcfg, FakeGh(runs=[])) == (None, "failed", "could not find the workflow run")
+def test_find_run_never_appears(pcfg):
+    with pytest.raises(ActionsError, match="could not find the workflow run"):
+        find(pcfg, FakeGh(runs=[]))
 
 
-def test_wait_publish_ignores_runs_before_since(pcfg):
-    old = [{"databaseId": 5, "createdAt": "2026-12-01T09:00:00Z"}]
-    assert wait(pcfg, FakeGh(runs=old))[0] is None
+def test_find_run_ignores_runs_before_since(pcfg):
+    old = [
+        {"databaseId": 5, "displayTitle": f"publish {FOLDER}", "createdAt": "2026-12-01T09:00:00Z"}
+    ]
+    with pytest.raises(ActionsError, match="could not find the workflow run"):
+        find(pcfg, FakeGh(runs=old))
+
+
+def test_find_run_matches_only_this_folder(pcfg):
+    other = {
+        "databaseId": 5,
+        "displayTitle": "publish 2026-12-01_other_task",
+        "createdAt": "2026-12-01T10:00:30Z",
+    }
+    mine = {
+        "databaseId": 6,
+        "displayTitle": f"publish {FOLDER}",
+        "createdAt": "2026-12-01T10:00:40Z",
+    }
+    gh = FakeGh(runs=[other, mine])
+    assert find(pcfg, gh) == 6
+    listed = gh.calls[0]
+    assert listed[listed.index("--workflow") + 1] == "incoming.yml"
+    with pytest.raises(ActionsError, match="could not find the workflow run"):
+        find(pcfg, FakeGh(runs=[other]))
 
 
 def test_wait_publish_times_out(pcfg):
@@ -429,9 +468,9 @@ def test_wait_publish_times_out(pcfg):
         t["now"] += s
 
     got = publish.wait_publish(
-        pcfg, FOLDER, SINCE, gh=gh, sleep=sleep, clock=lambda: t["now"], limit_s=100
+        pcfg, FOLDER, 77, gh=gh, sleep=sleep, clock=lambda: t["now"], limit_s=100
     )
-    assert got == (77, "failed", "publish timed out")
+    assert got == ("failed", "publish timed out")
 
 
 @pytest.mark.parametrize(
@@ -444,7 +483,7 @@ def test_wait_publish_times_out(pcfg):
 )
 def test_wait_publish_cancelled_run_is_failed(pcfg, conclusion, jobs):
     gh = FakeGh(view={"status": "completed", "conclusion": conclusion}, jobs=jobs)
-    assert wait(pcfg, gh) == (77, "failed", "workflow cancelled")
+    assert wait(pcfg, gh) == ("failed", "workflow cancelled")
 
 
 def test_wait_publish_bad_branch_name_is_failed(pcfg):
@@ -463,9 +502,87 @@ def test_wait_publish_bad_branch_name_is_failed(pcfg):
             }
         ],
     )
-    assert wait(pcfg, gh) == (77, "failed", "publish step failed")
+    assert wait(pcfg, gh) == ("failed", "publish step failed")
 
 
 def test_wait_publish_skipped_job_is_failed(pcfg):
     gh = FakeGh(jobs=[{"name": "publish", "conclusion": "skipped"}])
-    assert wait(pcfg, gh) == (77, "failed", "unexpected build result")
+    assert wait(pcfg, gh) == ("failed", "unexpected build result")
+
+
+# ---------- dispatch, delete_incoming ----------
+
+
+def ok_gh(calls, rc=0):
+    def gh(args, *, input=None, timeout=60):
+        calls.append(list(args))
+        return subprocess.CompletedProcess([], rc, stdout="", stderr="no")
+
+    return gh
+
+
+def test_dispatch_starts_incoming_on_main_with_folder_and_sha(pcfg):
+    calls = []
+    publish.dispatch(pcfg, FOLDER, SHA, gh=ok_gh(calls))
+    assert calls == [
+        [
+            "workflow",
+            "run",
+            "incoming.yml",
+            "-R",
+            "owner/daily",
+            "--ref",
+            "main",
+            "-f",
+            f"folder={FOLDER}",
+            "-f",
+            f"sha={SHA}",
+        ]
+    ]
+
+
+@pytest.mark.parametrize("rc", [1, None])
+def test_dispatch_failure_is_a_fixed_phrase(pcfg, rc):
+    def gh(args, *, input=None, timeout=60):
+        if rc is None:
+            raise OSError("C:/Users/secret/gh.exe missing")
+        return subprocess.CompletedProcess([], rc, stdout="", stderr="C:/Users/secret sk-ant-x")
+
+    with pytest.raises(ActionsError, match="^could not start the publish workflow$"):
+        publish.dispatch(pcfg, FOLDER, SHA, gh=gh)
+
+
+@pytest.mark.parametrize(
+    ("folder", "sha"),
+    [
+        (FOLDER, "abc"),
+        (FOLDER, SHA.upper()),
+        (FOLDER, "g" * 40),
+        ("../2026-12-01_a_b", SHA),
+        ("x", SHA),
+    ],
+)
+def test_dispatch_validates_folder_and_sha_before_gh(pcfg, folder, sha):
+    calls = []
+    with pytest.raises(ActionsError, match="could not start the publish workflow"):
+        publish.dispatch(pcfg, folder, sha, gh=ok_gh(calls))
+    assert calls == []
+
+
+def test_delete_incoming_deletes_only_the_branch_and_never_forces(pcfg):
+    git = FakeGit()
+    assert publish.delete_incoming(pcfg, FOLDER, git=git) is True
+    pushes = [a[a.index("push") :] for a, _ in git.calls if "push" in a]
+    assert pushes == [["push", "--quiet", "origin", "--delete", f"refs/heads/incoming/{FOLDER}"]]
+    assert not any("--force" in a or "-f" in a for a, _ in git.calls)
+
+
+def test_delete_incoming_failure_returns_false_without_detail(pcfg):
+    git = FakeGit(fail_on="push", err=b"fatal: C:/Users/secret sk-ant-oat01-zzz")
+    assert publish.delete_incoming(pcfg, FOLDER, git=git) is False
+
+
+def test_delete_incoming_refuses_non_folder_names(pcfg):
+    git = FakeGit()
+    assert publish.delete_incoming(pcfg, "../main", git=git) is False
+    assert git.calls == []

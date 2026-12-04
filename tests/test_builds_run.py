@@ -12,6 +12,7 @@ from radar.builds.select import NO_ITEM
 
 DAY = dt.date(2026, 11, 21)
 URL_PREFIX = "https://github.com/owner/daily/tree/main/"
+SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
 class FakeActions:
@@ -616,11 +617,14 @@ class FakeLocal:
         run_exc=None,
         kit=True,
         push_exc=None,
+        dispatch_exc=None,
+        find_exc=None,
         publish=(88, "published", ""),
         events=None,
     ):
         self.docker, self.image, self.token, self.model = docker, image, token, model
         self.run, self.run_exc, self.kit, self.push_exc = run, run_exc, kit, push_exc
+        self.dispatch_exc, self.find_exc = dispatch_exc, find_exc
         self.publish = publish
         self.calls = []
         self.events = events if events is not None else []
@@ -662,10 +666,27 @@ class FakeLocal:
         self.events.append("push")
         if self.push_exc:
             raise self.push_exc
+        return SHA
 
-    def wait_publish(self, cfg, folder, since):
-        self.calls.append(("wait_publish", folder))
-        return self.publish
+    def start_publish(self, cfg, folder, sha):
+        self.calls.append(("start_publish", folder, sha))
+        if self.dispatch_exc:
+            raise self.dispatch_exc
+
+    def find_publish_run(self, cfg, folder, since):
+        self.calls.append(("find_publish_run", folder))
+        if self.find_exc:
+            raise self.find_exc
+        return self.publish[0]
+
+    def wait_publish(self, cfg, folder, run_id):
+        self.calls.append(("wait_publish", folder, run_id))
+        self.events.append(("record at wait", records(cfg)))
+        return self.publish[1:]
+
+    def delete_incoming(self, cfg, folder):
+        self.calls.append(("delete_incoming", folder))
+        return True
 
     def remove_leftovers(self):
         self.calls.append(("remove_leftovers",))
@@ -772,8 +793,12 @@ def test_local_publish_records_runner_and_url(local_cfg, digest, result):
         "run_local",
         "prepare_kit",
         "push_incoming",
+        "start_publish",
+        "find_publish_run",
         "wait_publish",
     ]
+    assert ("start_publish", rec.folder, SHA) in fake.calls
+    assert "delete_incoming" not in fake.names()
     assert fake.calls[4][1] == run_mod.scratch_dir(local_cfg, rec.folder)
     # the building record was on disk before the build started
     building = next(e[1] for e in events if isinstance(e, tuple))
@@ -798,6 +823,7 @@ def test_leak_scan_blocks_before_push(local_cfg, digest, result):
     rec = go_local(local_cfg, digest, result, fake)
     assert (rec.status, rec.reason, rec.url) == ("blocked", "leak scan blocked the build", "")
     assert "push_incoming" not in fake.names() and "wait_publish" not in fake.names()
+    assert "delete_incoming" not in fake.names()
     assert records(local_cfg)["runner"] == "local"
     assert history(local_cfg)["attempts"][0]["status"] == "blocked"
     assert leftover_scratch(local_cfg) == []
@@ -811,6 +837,7 @@ def test_local_failed_or_blocked_build_is_recorded(local_cfg, digest, result, ou
     rec = go_local(local_cfg, digest, result, fake)
     assert (rec.status, rec.reason, rec.url, rec.run_id) == (*outcome, "", None)
     assert "prepare_kit" not in fake.names()
+    assert "push_incoming" not in fake.names() and "delete_incoming" not in fake.names()
     assert records(local_cfg)["status"] == outcome[0]
     assert leftover_scratch(local_cfg) == []
 
@@ -820,6 +847,7 @@ def test_push_error_is_a_fixed_phrase(local_cfg, digest, result):
     rec = go_local(local_cfg, digest, result, fake)
     assert (rec.status, rec.reason) == ("failed", "push failed")
     assert "wait_publish" not in fake.names()
+    assert "delete_incoming" not in fake.names()  # nothing was pushed
     assert leftover_scratch(local_cfg) == []
 
 
@@ -832,6 +860,42 @@ def test_publish_failure_keeps_the_run_id(local_cfg, digest, result):
         88,
         "",
     )
+    assert fake.names().count("delete_incoming") == 1
+
+
+def test_dispatch_failure_deletes_the_incoming_branch(local_cfg, digest, result):
+    fake = FakeLocal(dispatch_exc=ActionsError("could not start the publish workflow"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.run_id) == (
+        "failed",
+        "could not start the publish workflow",
+        None,
+    )
+    assert "find_publish_run" not in fake.names() and "wait_publish" not in fake.names()
+    assert fake.names().count("delete_incoming") == 1
+    assert history(local_cfg)["attempts"][0]["status"] == "failed"
+
+
+def test_publish_run_never_found_deletes_the_incoming_branch(local_cfg, digest, result):
+    fake = FakeLocal(find_exc=ActionsError("could not find the workflow run"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.run_id) == (
+        "failed",
+        "could not find the workflow run",
+        None,
+    )
+    assert "wait_publish" not in fake.names()
+    assert fake.names().count("delete_incoming") == 1
+
+
+def test_building_record_has_the_run_id_before_the_wait(local_cfg, digest, result):
+    events = []
+    rec = go_local(local_cfg, digest, result, FakeLocal(events=events))
+    assert rec.status == "published"
+    seen = next(e[1] for e in events if isinstance(e, tuple) and e[0] == "record at wait")
+    assert (seen["status"], seen["run_id"], seen["runner"]) == ("building", 88, "local")
+    started = next(e[1] for e in events if isinstance(e, tuple) and e[0] == "record at run_local")
+    assert seen["started"] == started["started"] != ""
 
 
 @pytest.mark.parametrize("where", ["run_local", "prepare_kit", "push_incoming", "wait_publish"])
@@ -979,16 +1043,18 @@ def test_publish_timeout_with_a_run_stays_building(local_cfg, digest, result):
     assert (data["status"], data["run_id"], data["runner"]) == ("building", 88, "local")
     assert json.loads((digest / "build.json").read_text("utf-8")) == data
     assert history(local_cfg) == {"published": [], "attempts": []}
+    assert "delete_incoming" not in fake.names()  # the publish may still land
     assert leftover_scratch(local_cfg) == []
 
 
-@pytest.mark.parametrize(
-    "publish",
-    [(None, "failed", "could not find the workflow run"), (None, "failed", "publish timed out")],
-)
-def test_publish_without_a_run_id_is_failed(local_cfg, digest, result, publish):
-    rec = go_local(local_cfg, digest, result, FakeLocal(publish=publish))
-    assert (rec.status, rec.reason, rec.run_id) == ("failed", publish[2], None)
+def test_publish_without_a_run_id_is_failed(local_cfg, digest, result):
+    fake = FakeLocal(find_exc=ActionsError("could not find the workflow run"))
+    rec = go_local(local_cfg, digest, result, fake)
+    assert (rec.status, rec.reason, rec.run_id) == (
+        "failed",
+        "could not find the workflow run",
+        None,
+    )
 
 
 def test_sync_finishes_a_timed_out_local_publish(local_cfg, result):
@@ -1073,10 +1139,12 @@ def test_local_limit_covers_build_and_publish(local_cfg):
     ["publish timed out", "could not reach GitHub", "could not read the workflow run"],
 )
 def test_publish_that_may_still_land_stays_building(local_cfg, digest, result, reason):
-    rec = go_local(local_cfg, digest, result, FakeLocal(publish=(88, "failed", reason)))
+    fake = FakeLocal(publish=(88, "failed", reason))
+    rec = go_local(local_cfg, digest, result, fake)
     assert (rec.status, rec.run_id, rec.runner) == ("building", 88, "local")
     assert records(local_cfg)["status"] == "building"
     assert history(local_cfg) == {"published": [], "attempts": []}
+    assert "delete_incoming" not in fake.names()
     fake = FakeActions(state="success")
     done = sync_builds(local_cfg, actions=fake, log=lambda *_: None)
     assert [(r.status, r.runner, r.run_id) for r in done] == [("published", "local", 88)]
@@ -1084,10 +1152,10 @@ def test_publish_that_may_still_land_stays_building(local_cfg, digest, result, r
 
 
 def test_publish_failure_that_cannot_land_stays_failed(local_cfg, digest, result):
-    rec = go_local(
-        local_cfg, digest, result, FakeLocal(publish=(88, "failed", "publish step failed"))
-    )
+    fake = FakeLocal(publish=(88, "failed", "publish step failed"))
+    rec = go_local(local_cfg, digest, result, fake)
     assert (rec.status, rec.reason, rec.run_id) == ("failed", "publish step failed", 88)
+    assert fake.names().count("delete_incoming") == 1
 
 
 def test_preflight_crash_is_a_failed_local_build(local_cfg, digest, result):

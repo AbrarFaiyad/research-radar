@@ -114,12 +114,24 @@ class LocalSteps:
         return publish_module.prepare_kit(cfg, scratch)
 
     @staticmethod
-    def push_incoming(cfg, folder: str, kit) -> None:
-        publish_module.push_incoming(cfg, folder, kit)
+    def push_incoming(cfg, folder: str, kit) -> str:
+        return publish_module.push_incoming(cfg, folder, kit)
 
     @staticmethod
-    def wait_publish(cfg, folder: str, since: dt.datetime):
-        return publish_module.wait_publish(cfg, folder, since)
+    def start_publish(cfg, folder: str, sha: str) -> None:
+        publish_module.dispatch(cfg, folder, sha)
+
+    @staticmethod
+    def find_publish_run(cfg, folder: str, since: dt.datetime) -> int:
+        return publish_module.find_run(cfg, folder, since)
+
+    @staticmethod
+    def wait_publish(cfg, folder: str, run_id: int):
+        return publish_module.wait_publish(cfg, folder, run_id)
+
+    @staticmethod
+    def delete_incoming(cfg, folder: str) -> bool:
+        return publish_module.delete_incoming(cfg, folder)
 
     @staticmethod
     def remove_leftovers() -> int:
@@ -277,7 +289,14 @@ def _wipe_scratch(cfg, folder: str, log: Callable) -> None:
 
 
 def _build_on_pc(
-    cfg, folder: str, prompt: str, hardware: str, local, log: Callable
+    cfg,
+    folder: str,
+    prompt: str,
+    hardware: str,
+    local,
+    log: Callable,
+    *,
+    on_run: Callable[[int], None] | None = None,
 ) -> tuple[str, str, int | None]:
     """Build in the local sandbox and publish through the incoming branch.
 
@@ -294,15 +313,24 @@ def _build_on_pc(
             else:
                 log("builds: phase publish")
                 since = dt.datetime.now(dt.UTC)
+                pushed = False
                 try:
-                    local.push_incoming(cfg, folder, kit)
+                    sha = local.push_incoming(cfg, folder, kit)
+                    pushed = True
+                    local.start_publish(cfg, folder, sha)
+                    run_id = local.find_publish_run(cfg, folder, since)
                 except ActionsError as exc:
                     status, reason = "failed", str(exc)
                 else:
-                    run_id, status, reason = local.wait_publish(cfg, folder, since)
-                    if status == "failed" and reason in MAY_STILL_PUBLISH and run_id:
-                        # the incoming run may have published: sync_builds finishes it later
+                    if on_run is not None:
+                        # saved now, so a crash while waiting leaves a record sync can finish
+                        on_run(run_id)
+                    status, reason = local.wait_publish(cfg, folder, run_id)
+                    if status == "failed" and reason in MAY_STILL_PUBLISH:
+                        # the publish run may still land: sync_builds finishes it later
                         status = "building"
+                if pushed and status in ("failed", "blocked"):
+                    local.delete_incoming(cfg, folder)  # never leave a public branch behind
         elif status not in ("failed", "blocked"):
             status, reason = "failed", LOCAL_FAILED
     except Exception as exc:  # noqa: BLE001 - a build must never break the daily run
@@ -442,22 +470,35 @@ def run_build(
             return finish("failed", LOCAL_FAILED)
         if why:
             return finish("skipped", why)
+        started = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
+
+        def save_running(rid: int) -> None:
+            _save(
+                cfg,
+                BuildRecord(
+                    day,
+                    "building",
+                    cand.package,
+                    folder,
+                    run_id=rid,
+                    runner="local",
+                    started=started,
+                ),
+                Path(digest_folder),
+                log,
+            )
+
         # Written now, so a crash while building is found and closed by the next local run.
         _save(
             cfg,
-            BuildRecord(
-                day,
-                "building",
-                cand.package,
-                folder,
-                runner="local",
-                started=dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
-            ),
+            BuildRecord(day, "building", cand.package, folder, runner="local", started=started),
             Path(digest_folder),
             log,
         )
         log(f"builds: starting {cand.package} on this PC")
-        status, reason, run_id = _build_on_pc(cfg, folder, prompt, hardware, local, log)
+        status, reason, run_id = _build_on_pc(
+            cfg, folder, prompt, hardware, local, log, on_run=save_running
+        )
         return finish(status, reason, actions.url(cfg, folder) if status in DONE else "")
 
     names = actions.secret_names(b.repo)

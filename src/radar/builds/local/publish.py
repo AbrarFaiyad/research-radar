@@ -1,9 +1,11 @@
 """Publish a local sandbox build through a short-lived incoming branch.
 
 The PC leak-scans the kit, pushes it as an orphan `incoming/<folder>` branch with the owner's
-noreply identity, and the secret-free workflow incoming.yml in the daily-builds repo republishes
-it to main as github-actions[bot] and deletes the branch. The PC never touches main and never
-force-pushes. Messages raised in ActionsError and returned as reasons are fixed phrases: never
+noreply identity, then starts the secret-free workflow incoming.yml on main (workflow_dispatch,
+with the folder and the pushed commit id). The workflow republishes the files to main as
+github-actions[bot] and deletes the branch. A push-triggered workflow would not run: GitHub runs
+those from the pushed commit, and the orphan branch carries no workflow file. The PC never
+touches main and never force-pushes; after a failed publish it deletes the branch itself. Messages raised in ActionsError and returned as reasons are fixed phrases: never
 git or gh output, paths, or file contents.
 """
 
@@ -30,14 +32,17 @@ if TYPE_CHECKING:
 
 WORKFLOW = "incoming.yml"
 FOLDER_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[a-z0-9-]+_[a-z0-9-]+$")  # as in build.yml
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 BRANCH_PREFIX = "incoming/"
 KIT_DIR = "incoming"
+RUN_TITLE = "publish"  # incoming.yml's run-name is `publish <folder>`
 PUBLISH_LIMIT_S = 20 * 60
 APPEAR_ATTEMPTS = 20
 APPEAR_WAIT_S = 6
 STATUS_MAX = 4096
 STATUSES = ("published", "did_not_run", "blocked", "failed")
 TIMED_OUT = "publish timed out"
+NOT_STARTED = "could not start the publish workflow"
 
 _publisher_module: Any = None
 
@@ -121,7 +126,7 @@ def leak_free(cfg: Config, scratch: Path) -> bool:
 
 
 def _branch_active(cfg: Config, folder: str, gh: actions.GhFn) -> bool:
-    """True when an incoming.yml run on this branch is queued or running, or cannot be told."""
+    """True when an incoming.yml run for this folder is queued or running, or cannot be told."""
     args = [
         "run",
         "list",
@@ -129,17 +134,49 @@ def _branch_active(cfg: Config, folder: str, gh: actions.GhFn) -> bool:
         cfg.builds.repo,
         "--workflow",
         WORKFLOW,
-        "--branch",
-        f"{BRANCH_PREFIX}{folder}",
         "--json",
-        "databaseId,status",
+        "databaseId,displayTitle,status",
         "--limit",
         "20",
     ]
     data = actions._json(gh, args)
     if not isinstance(data, list):
         return True
-    return any(not isinstance(x, dict) or x.get("status") != "completed" for x in data)
+    return any(
+        not isinstance(x, dict)
+        or (x.get("displayTitle") == f"{RUN_TITLE} {folder}" and x.get("status") != "completed")
+        for x in data
+    )
+
+
+class _TempRepo:
+    """An empty, isolated git repo whose origin is the daily-builds repo.
+
+    Git runs with hooks, signing and user config switched off and an allowlisted environment.
+    """
+
+    def __init__(self, cfg: Config, tmp: Path, url: str, git: repo_init.GitFn):
+        self.env = repo_init._env(tmp)
+        self.clone = tmp / "repo"
+        self.clone.mkdir()
+        self.prefix = repo_init._prefix(cfg, self.clone)
+        self.git = git
+        self.g(["init", "--quiet"], fail="could not prepare the push")
+        shutil.rmtree(self.clone / ".git" / "hooks", ignore_errors=True)
+        (self.clone / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+        self.g(["remote", "add", "origin", url], fail="could not prepare the push")
+
+    def run(self, args: list[str], extra: dict[str, str] | None = None):
+        try:
+            return self.git([*self.prefix, *args], self.clone, {**self.env, **(extra or {})})
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def g(self, args: list[str], fail: str = "git command failed", **kw: Any) -> bytes:
+        proc = self.run(args, **kw)
+        if proc is None or proc.returncode != 0:
+            raise ActionsError(fail)
+        return proc.stdout
 
 
 def push_incoming(
@@ -149,11 +186,11 @@ def push_incoming(
     git: repo_init.GitFn = repo_init.run_git,
     remote_url: str | None = None,
     gh: actions.GhFn | None = None,
-) -> None:
-    """Push the kit to a new orphan branch incoming/<folder>; nothing else is ever pushed.
+) -> str:
+    """Push the kit to a new orphan branch incoming/<folder>; returns the pushed commit id.
 
-    A leftover branch with no active run (a queued run dropped by the concurrency group) is
-    deleted first; one with an active run is left alone and refused.
+    Nothing else is ever pushed. A leftover branch with no active publish run (a queued run
+    dropped by the concurrency group) is deleted first; one with an active run is refused.
     """
     if not FOLDER_RE.fullmatch(folder):
         raise ActionsError("invalid build folder name")
@@ -164,31 +201,11 @@ def push_incoming(
         raise ActionsError("the build has no files")
 
     with tempfile.TemporaryDirectory(prefix="radar-git-") as td:
-        tmp = Path(td)
-        env = repo_init._env(tmp)
-        clone = tmp / "repo"
-        clone.mkdir()
-        prefix = repo_init._prefix(cfg, clone)
-
-        def run(args: list[str], cwd: Path = clone, extra: dict[str, str] | None = None):
-            try:
-                return git([*prefix, *args], cwd, {**env, **(extra or {})})
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-
-        def g(args: list[str], fail: str = "git command failed", **kw: Any) -> bytes:
-            proc = run(args, **kw)
-            if proc is None or proc.returncode != 0:
-                raise ActionsError(fail)
-            return proc.stdout
-
-        g(["init", "--quiet"], fail="could not prepare the push")
-        shutil.rmtree(clone / ".git" / "hooks", ignore_errors=True)
-        (clone / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
-        g(["remote", "add", "origin", url], fail="could not prepare the push")
+        repo = _TempRepo(cfg, Path(td), url, git)
+        g, clone = repo.g, repo.clone
 
         # ls-remote: 0 the branch exists, 2 it does not (with --exit-code), else a real failure.
-        probe = run(["ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"])
+        probe = repo.run(["ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}"])
         if probe is None or probe.returncode not in (0, 2):
             raise ActionsError("could not check the incoming branch")
         if probe.returncode == 0:
@@ -227,71 +244,103 @@ def push_incoming(
             extra=who,
         )
         repo_init._verify_commit(g, cfg, allowed)
+        sha = g(["rev-parse", "--verify", "HEAD"], fail="commit check failed")
+        sha_text = sha.decode("ascii", "replace").strip()
+        if not SHA_RE.fullmatch(sha_text):
+            raise ActionsError("commit check failed")
         g(["push", "--quiet", "origin", f"HEAD:refs/heads/{branch}"], fail="push failed")
+    return sha_text
 
 
-def _run_id_for(
+def delete_incoming(
     cfg: Config,
     folder: str,
-    since: dt.datetime,
-    gh: actions.GhFn,
-    sleep: Callable[[float], None],
-) -> int:
-    """The oldest run of incoming.yml on this branch created at or after `since` (less skew)."""
-    oldest = since - dt.timedelta(seconds=actions.CLOCK_SKEW_S)
+    git: repo_init.GitFn = repo_init.run_git,
+    remote_url: str | None = None,
+) -> bool:
+    """Delete refs/heads/incoming/<folder> on the daily-builds repo; True when it worked.
+
+    Best effort, never forced, and only ever an incoming branch: a failed publish must not
+    leave the build's files public.
+    """
+    if not FOLDER_RE.fullmatch(folder):
+        return False
+    url = remote_url or f"https://github.com/{cfg.builds.repo}.git"
+    try:
+        with tempfile.TemporaryDirectory(prefix="radar-git-") as td:
+            repo = _TempRepo(cfg, Path(td), url, git)
+            repo.g(["push", "--quiet", "origin", "--delete", f"refs/heads/{BRANCH_PREFIX}{folder}"])
+    except (ActionsError, OSError):
+        return False
+    return True
+
+
+def dispatch(cfg: Config, folder: str, sha: str, gh: actions.GhFn | None = None) -> None:
+    """Start incoming.yml on main for this folder and pushed commit."""
+    if not FOLDER_RE.fullmatch(folder) or not SHA_RE.fullmatch(sha):
+        raise ActionsError(NOT_STARTED)
     args = [
+        "workflow",
         "run",
-        "list",
+        WORKFLOW,
         "-R",
         cfg.builds.repo,
-        "--workflow",
-        WORKFLOW,
-        "--branch",
-        f"{BRANCH_PREFIX}{folder}",
-        "--json",
-        "databaseId,createdAt",
-        "--limit",
-        "20",
+        "--ref",
+        "main",
+        "-f",
+        f"folder={folder}",
+        "-f",
+        f"sha={sha}",
     ]
-    for attempt in range(APPEAR_ATTEMPTS):
-        data = actions._json(gh, args)
-        found: list[tuple[dt.datetime, int]] = []
-        for item in data if isinstance(data, list) else []:
-            if not isinstance(item, dict):
-                continue
-            created = actions._parse_time(item.get("createdAt"))
-            run_id = item.get("databaseId")
-            if created is not None and created >= oldest and isinstance(run_id, int):
-                found.append((created, run_id))
-        if found:
-            return min(found)[1]
-        if attempt < APPEAR_ATTEMPTS - 1:
-            sleep(APPEAR_WAIT_S)
-    raise ActionsError("could not find the workflow run")
+    if actions._call(gh or actions._real_gh(), args) is None:
+        raise ActionsError(NOT_STARTED)
 
 
-def wait_publish(
+def find_run(
     cfg: Config,
     folder: str,
     since: dt.datetime,
     gh: actions.GhFn | None = None,
     sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """The publish run started for this folder at or after `since` (run-name `publish <folder>`)."""
+    return actions.find_run(
+        cfg,
+        folder,
+        since,
+        gh=gh or actions._real_gh(),
+        attempts=APPEAR_ATTEMPTS,
+        wait=APPEAR_WAIT_S,
+        sleep=sleep,
+        workflow=WORKFLOW,
+        title=RUN_TITLE,
+    )
+
+
+def wait_publish(
+    cfg: Config,
+    folder: str,
+    run_id: int,
+    gh: actions.GhFn | None = None,
+    sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     limit_s: float = PUBLISH_LIMIT_S,
-) -> tuple[int | None, str, str]:
-    """Wait for the incoming workflow; returns (run_id, status, reason) with a fixed reason."""
+) -> tuple[str, str]:
+    """Wait for the publish run; returns (status, reason) with a fixed reason."""
     gh = gh or actions._real_gh()
-    try:
-        run_id = _run_id_for(cfg, folder, since, gh, sleep)
-    except ActionsError as exc:
-        return None, "failed", str(exc)
     try:
         conclusion = actions.wait_run(cfg, run_id, limit_s, gh=gh, sleep=sleep, clock=clock)
         if conclusion == "building":
-            return run_id, "failed", TIMED_OUT
+            return "failed", TIMED_OUT
         status, reason = actions.outcome(cfg, run_id, folder, gh=gh, sleep=sleep)
     except ActionsError as exc:
-        return run_id, "failed", str(exc)
+        return "failed", str(exc)
     if status not in STATUSES:  # "building": the run is done but its result cannot be read
-        return run_id, "failed", reason or actions.UNREADABLE
-    return run_id, status, reason
+        return "failed", reason or actions.UNREADABLE
+    return status, reason
+
+
+def workflow_installed(cfg: Config, gh: actions.GhFn | None = None) -> bool:
+    """True when the daily-builds repo's main branch has .github/workflows/incoming.yml."""
+    path = f"repos/{cfg.builds.repo}/contents/.github/workflows/{WORKFLOW}"
+    return actions._call(gh or actions._real_gh(), ["api", path]) is not None

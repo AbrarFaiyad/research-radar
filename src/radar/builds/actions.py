@@ -180,8 +180,13 @@ def find_run(
     attempts: int = 10,
     wait: float = 6,
     sleep: Callable[[float], None] = time.sleep,
+    workflow: str = WORKFLOW,
+    title: str = "build",
 ) -> int:
-    """The oldest run of this folder at or after `since`, else the newest within the skew."""
+    """The oldest run of this folder at or after `since`, else the newest within the skew.
+
+    A run belongs to the folder when its run-name is `<title> <folder>`.
+    """
     gh = gh or _real_gh()
     oldest = since - dt.timedelta(seconds=CLOCK_SKEW_S)
     args = [
@@ -190,7 +195,7 @@ def find_run(
         "-R",
         cfg.builds.repo,
         "--workflow",
-        WORKFLOW,
+        workflow,
         "--json",
         "databaseId,displayTitle,createdAt",
         "--limit",
@@ -201,7 +206,7 @@ def find_run(
         after: list[tuple[dt.datetime, int]] = []
         skew: list[tuple[dt.datetime, int]] = []
         for item in data if isinstance(data, list) else []:
-            if not isinstance(item, dict) or item.get("displayTitle") != f"build {folder}":
+            if not isinstance(item, dict) or item.get("displayTitle") != f"{title} {folder}":
                 continue
             created = _parse_time(item.get("createdAt"))
             run_id = item.get("databaseId")
