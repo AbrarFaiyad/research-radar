@@ -84,6 +84,85 @@ def test_classify_places_works_and_drops_old_topics(cfg):
     )
 
 
+def _write_result(cmd, assignments):
+    out = cmd[cmd.index("-o") + 1]
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump({"assignments": assignments}, f)
+
+
+def test_place_missing_without_unplaced_works_skips_codex(cfg):
+    def boom(cmd, task):
+        raise AssertionError("codex must not run")
+
+    assert topic_tree.place_missing(cfg, knowledge.Graph(), runner=boom) == 0
+
+
+def test_place_missing_reuses_leaf_and_puts_rest_under_other(cfg):
+    g = knowledge.Graph()
+    knowledge.merge_day(g, "2026-12-01", "2026-12-01", [_item()])
+    knowledge.merge_day(
+        g, "2026-12-01", "2026-12-01", [_item("Other paper", "https://arxiv.org/abs/2611.00002")]
+    )
+    knowledge.ensure_path(g, ["ML potentials"])
+
+    def fake_runner(cmd, task):
+        _write_result(cmd, [{"work_id": WID, "topic_path": ["ML potentials"]}])
+
+    assert topic_tree.place_missing(cfg, g, runner=fake_runner) == 2
+    assert g.nodes[WID]["topic"] == "t:ml-potentials"
+    assert g.nodes["w:arxiv:2611.00002"]["topic"] == "t:other"
+    assert g.nodes["t:other"]["depth"] == 1
+    assert [n for n, v in g.nodes.items() if v.get("kind") == "topic" and v.get("depth") == 1] == [
+        "t:ml-potentials",
+        "t:other",
+    ]
+
+
+def test_classify_places_works_codex_left_out(cfg):
+    _digest(cfg, "2026-12-01", [_item()])
+    g = knowledge.Graph()
+    knowledge.merge_day(g, "2026-12-01", "2026-12-01", [_item()])
+    knowledge.merge_day(
+        g, "2026-12-01", "2026-12-01", [_item("Other paper", "https://arxiv.org/abs/2611.00002")]
+    )
+    _save_map(cfg, g)
+
+    calls = []
+
+    def fake_runner(cmd, task):
+        calls.append(cmd)
+        if len(calls) == 1:
+            _write_result(
+                cmd, [{"work_id": WID, "topic_path": ["ML potentials", "Foundation models"]}]
+            )
+        else:
+            _write_result(cmd, [{"work_id": "w:arxiv:2611.00002", "topic_path": ["ML potentials"]}])
+
+    assert topic_tree.classify(cfg, runner=fake_runner) == (1, 2)
+    assert len(calls) == 2
+
+    g = knowledge.Graph.load(cfg.data_dir / "knowledge_graph.json")
+    assert g.nodes[WID]["topic"] == "t:ml-potentials/foundation-models"
+    assert g.nodes["w:arxiv:2611.00002"]["topic"] == "t:ml-potentials"
+
+
+def test_graph_place_missing_cli(cfg, monkeypatch, capsys):
+    from radar import cli
+
+    g = knowledge.Graph()
+    knowledge.merge_day(g, "2026-12-01", "2026-12-01", [_item()])
+    _save_map(cfg, g)
+
+    def fake_runner(cmd, task):
+        _write_result(cmd, [{"work_id": WID, "topic_path": ["Hardware"]}])
+
+    monkeypatch.setattr(topic_tree, "run_codex", fake_runner)
+    assert cli.cmd_graph(cfg, cli.build_parser().parse_args(["graph", "--place-missing"])) == 0
+    assert "placed 1 works" in capsys.readouterr().out
+    g = knowledge.Graph.load(cfg.data_dir / "knowledge_graph.json")
+    assert g.nodes[WID]["topic"] == "t:hardware"
+
+
 def test_classify_without_works_skips_codex(cfg):
     _save_map(cfg, knowledge.Graph())
 

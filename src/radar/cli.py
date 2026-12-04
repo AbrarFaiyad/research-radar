@@ -318,6 +318,23 @@ def cmd_graph(cfg, args) -> int:
                 raise UserError(str(e)) from None
         print(f"topic tree: {core} core topics, {placed} works placed")
         return 0
+    if args.place_missing:
+        from . import topic_tree
+
+        with RunLock(cfg, owner="graph"):
+            try:
+                g = knowledge.Graph.load(path)
+            except knowledge.GraphCorrupt as e:
+                raise UserError(
+                    f"knowledge map unreadable ({e}); run `radar graph --rebuild`"
+                ) from None
+            try:
+                placed = topic_tree.place_missing(cfg, g)
+            except RuntimeError as e:
+                raise UserError(str(e)) from None
+            g.save(path)
+        print(f"placed {placed} works")
+        return 0
     if args.rebuild:
         with RunLock(cfg, owner="graph"):
             try:
@@ -759,6 +776,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--classify",
         action="store_true",
         help="sort every covered work into core topics and subtopics (one Codex run)",
+    )
+    gr.add_argument(
+        "--place-missing",
+        action="store_true",
+        help="place only the works that have no topic yet (one Codex run)",
     )
     pc = sub.add_parser("podcast", help="(re)generate the NotebookLM podcast for a digest")
     pc.add_argument(
