@@ -14,5 +14,7 @@ if ($Command -eq "daily") {
     catch { Start-Process -WindowStyle Hidden ollama "serve"; Start-Sleep -Seconds 8 }
 }
 
+# Unbuffered output: if the run hangs and the task's time limit kills it, the log still shows how far it got.
+$env:PYTHONUNBUFFERED = "1"
 & "$repo\.venv\Scripts\radar.exe" $Command *>> $log
 exit $LASTEXITCODE
