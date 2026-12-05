@@ -68,7 +68,7 @@ def _what_for(folder: Path, keys: set[str]) -> str:
             continue
         urls = [u for u in (item.get("primary_url"), item.get("code_url")) if isinstance(u, str)]
         if keys & knowledge.match_keys(urls, item.get("title") or ""):
-            return str(item.get("what") or "")[:300]
+            return str(item.get("finding") or item.get("what") or "")[:300]
     return ""
 
 

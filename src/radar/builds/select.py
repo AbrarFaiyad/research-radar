@@ -45,6 +45,7 @@ PUBLIC_KEYS = (
     "venue",
     "primary_url",
     "sources",
+    "finding",
     "what",
     "how",
     "why_it_matters",

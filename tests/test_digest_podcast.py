@@ -307,3 +307,21 @@ def test_render_shows_code_and_license():
     assert "Code: <https://github.com/example/lora>" in md and "MIT" in md
     bare = dict(FAKE_RESULT, items=[dict(FAKE_RESULT["items"][0], code_url="", license="")])
     assert "Code:" not in render_markdown(bare, "d", 3)
+
+
+def test_digest_schema_and_prompt_require_source_grounded_finding(cfg):
+    item = CODEX_SCHEMA['properties']['items']['items']
+    assert 'finding' in item['required']
+    assert not {'what', 'how', 'why_it_matters', 'impact', 'confidence'} & set(item['properties'])
+    prompt = (cfg.root / 'prompts' / 'codex_digest.md').read_text(encoding='utf-8')
+    assert 'exact punctuation' in prompt
+    assert "author's post" in prompt
+    assert 'comparison' in prompt
+    assert 'confidence' not in prompt
+
+
+def test_new_digest_renders_without_removed_fields():
+    item = dict(FAKE_RESULT['items'][0], finding='A finding compared with a baseline.')
+    for key in ('what', 'how', 'why_it_matters', 'impact', 'confidence'):
+        item.pop(key)
+    assert 'A finding compared with a baseline.' in render_markdown({'items': [item]}, 'd', 1)

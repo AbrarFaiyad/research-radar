@@ -17,7 +17,7 @@ Reject:
 - anything outside the field profile;
 - incremental or low-signal work when stronger items exist.
 
-If fewer than {min_items} posts meet this bar, keep only those and say so in the overview. Never pad the list with weak items. List every rejected post id in `rejected` with a short reason.
+If fewer than {min_items} posts meet this bar, keep only those. Never pad the list with weak items. List every rejected post id in `rejected` with a short reason.
 
 If a "Covered before" section is present, compare every item with it and with the "Links match covered work" line under a candidate. Label an item "repeat" if it is the same work with nothing material added, "update" if it is covered work with a real new result, version, or follow-up, and "new" otherwise. Repeats do not count toward {min_items}.
 
@@ -25,24 +25,23 @@ If a "Covered before" section is present, compare every item with it and with th
 
 For each kept item, use web search to find the primary source: the arXiv page, DOI landing page, journal article, dataset page, or GitHub README. Prefer the primary source over news coverage. If a post links a short URL or only names the work, search by title, authors, and key terms. Then search broadly for related coverage: news reports, blog posts, code, prior work it builds on, and competing approaches. Put the primary source in `primary_url` and up to 5 other useful sources in `sources`.
 
-Never invent titles, authors, numbers, or venues. If you cannot find the primary source, set `primary_url` to an empty string, set confidence to "low", and summarize only what the post states.
+Never invent titles, authors, numbers, or venues. If you cannot find the primary source, set `primary_url` to an empty string, summarize only what the post states, and say beside the claim that the only accessible evidence is the author's post.
 
 ## Step 3: Summarize
 
-Write for an expert reader. Be specific: name the method, the system, the dataset, the baseline, and the headline number. Explain how the work is done and why it matters.
+Write for an expert reader. Preserve each original title with exact punctuation. Give authors or the releasing organization, source type, a primary link, and one finding with its comparison. Add a second sentence only when a limitation changes how the finding reads. If the only accessible evidence is an author's post, say so beside the claim.
 
 Fields:
 - headline: one line naming the day's most important development.
-- overview: 3 to 5 sentences tying the kept items together. Mention how many candidates you reviewed and kept.
+- overview: a short, factual introduction to the items without screening narration or quota explanations.
 - items: ordered by importance to this reader.
   - post_ids: the candidate ids this item came from.
   - kind: paper, preprint, dataset, model, software, news, article, or other.
-  - what: the contribution in 1 to 2 sentences.
-  - how: the method in 2 to 4 sentences.
-  - why_it_matters: 1 to 3 sentences on significance for the field.
-  - relevance: 1 sentence on what this means for the reader's own work, as described in the field profile.
-  - limitations: 1 to 2 sentences, from the source or your reading.
-  - impact: "high" or "medium".
+  - title: the original published title with exact punctuation.
+  - authors: the authors or releasing organization.
+  - finding: one sentence stating the finding with its comparison; identify an author's post beside the claim if it is the only accessible evidence.
+  - relevance: a concise note for the reader, for downstream use.
+  - limitations: a second sentence only when a limitation changes how the finding reads; otherwise an empty string.
   - code_url: the public code repository or package page for the work; an empty string if there is none.
   - license: the SPDX id of that repository's license; an empty string if unknown.
   - hardware: judge from the repository's README and documentation; you do not need to run anything. "cpu" if a small example runs on a CPU; "gpu" if a small example needs one NVIDIA GPU with at most 16 GB of memory; "llm" if the package calls an LLM and a small example works with a local OpenAI-compatible endpoint; "gpu+llm" if it needs both and the GPU part fits in about 9 GB; "infeasible" if it needs more GPU memory, a cluster, a paid non-LLM API, private data, or a download larger than about 10 GB.
