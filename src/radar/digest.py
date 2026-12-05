@@ -423,9 +423,13 @@ def _load_graph(cfg: Config, log: Callable[[str], None]) -> knowledge.Graph | No
 
 
 def unique_folder(base: Path, name: str) -> Path:
-    """data/digests/2026-11-19, then 2026-11-19-2, ... so a second run never overwrites."""
+    """data/digests/2026-11-19, then 2026-11-19-2, ... so a second run never overwrites.
+
+    A folder without codex_result.json is left over from a run that failed before Codex
+    finished; it is reused, so a failed morning run does not push the real digest to "-2".
+    """
     folder, n = base / name, 2
-    while folder.exists():
+    while (folder / "codex_result.json").exists():
         folder, n = base / f"{name}-{n}", n + 1
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     return folder

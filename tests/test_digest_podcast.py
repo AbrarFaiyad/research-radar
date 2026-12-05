@@ -325,3 +325,15 @@ def test_new_digest_renders_without_removed_fields():
     for key in ('what', 'how', 'why_it_matters', 'impact', 'confidence'):
         item.pop(key)
     assert 'A finding compared with a baseline.' in render_markdown({'items': [item]}, 'd', 1)
+
+
+def test_failed_run_folder_is_reused(tmp_path):
+    from radar.digest import unique_folder
+
+    leftover = tmp_path / "2026-12-05"
+    leftover.mkdir()
+    (leftover / "codex_task.md").write_text("task", encoding="utf-8")
+    assert unique_folder(tmp_path, "2026-12-05") == leftover
+
+    (leftover / "codex_result.json").write_text("{}", encoding="utf-8")
+    assert unique_folder(tmp_path, "2026-12-05").name == "2026-12-05-2"
