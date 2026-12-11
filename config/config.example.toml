@@ -109,6 +109,23 @@ time_limit_min = 90       # the whole build, from the first pass to the publish
 enabled = false
 repo = ""                 # owner/name of the public GitHub repo that receives the episodes
 
+[articles]
+# Optional: a short article per digest item, in a layout you define. Off until you pick a writer.
+# writer: none | codex | ollama | the name of a Python file in config/local_writers/ (your own code).
+# Only each item's public fields are sent to the writer.
+writer = "none"
+timeout_min = 20          # per writer reply
+max_words = 200           # whole article; 200 words is about a 60-second read
+# One section per line: key | Label | words min-max | sentences min-max | what to write
+sections = [
+    "problem | Problem | 6-30 | 1 | What the work tries to solve and why it is hard",
+    "method | Method | 8-45 | 1-2 | What was built or done, on which system, model or data, and how",
+    "results | Results | 10-60 | 1-3 | The findings with the numbers that carry them, copied exactly",
+    "novelty | What is new | 8-35 | 1 | One sentence on what is new compared with earlier work",
+    "limits | Limits | 5-40 | 1-2 | What the work does not show, or where it may not apply",
+]
+style = "Simple sentences, one idea each. No colons or dashes. No praise or filler words. No author names. Write about the work, not about a digest or a reader."
+
 [knowledge]
 # Remember which works earlier digests covered; drop repeats and label updates.
 enabled = true

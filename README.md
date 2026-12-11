@@ -242,6 +242,7 @@ You never need the command line after installing; every command here is a button
 | `radar podcast [folder] --publish` | Publish a digest's episode as a release in the podcasts repo. A day that was skipped or failed can be retried | Digests, Publish podcast |
 | `radar podcast --init-repo` | Create the public podcasts repo and its README if missing | Digests, Set up podcasts repo |
 | `radar email [folder] [--test]` | Email a digest, or a short test message | Digests and Setup |
+| `radar articles [folder]` | Write a short article per digest item with the writer you picked. Off unless `[articles] writer` is set | Settings, Who writes the articles |
 | `radar graph [--rebuild]` | Show the knowledge map's size, or rebuild it from every digest folder | Digests, Rebuild map |
 | `radar daily` | Scan, digest, build (when enabled), and email as isolated stages, with a run record | Dashboard, Full daily run |
 | `radar build [folder] [--retry] [--sync] [--init-repo]` | Start the day's demo build on GitHub Actions from a digest. `--retry` runs a day that already has a record again. `--sync` finishes builds that were still running. `--init-repo` installs the workflow in the public repo once. `--image` builds the local Docker image. `--pull-models` pulls the local demo models | Daily builds, Build now, Retry, Sync, Set up repo, Build image, Pull models |
@@ -407,6 +408,14 @@ Set `runner = "actions"` under `[builds]` to build on GitHub instead. The steps 
 The checklist on the Setup tab shows each step as a check with a fix button. The Daily builds tab lists every build with its status and a link to its folder on GitHub, where the notebook and outputs are. It also has Build now, Sync, and Retry buttons.
 
 Build records and history stay on your PC, outside this repository, in `%LOCALAPPDATA%\ResearchRadar\builds` on Windows and `~/.local/share/research-radar/builds` elsewhere. They hold only the day, status, package, folder, and links. Set `work_dir` under `[builds]` to use another folder.
+
+## Optional articles
+
+Off by default. Pick a writer under `[articles]` (settings panel: Who writes the articles) and each digest item gets a short article in a layout you define. Writers: `codex` (reads the sources through its web search), `ollama` (your local model; it cannot open links, so its articles are marked `stored_text`), or any Python file you put in `config/local_writers/`. That folder is gitignored: a local writer is your own code and never part of the repository. A local writer defines `ask(prompt, timeout_s) -> str` and may set `LABEL` and `CAN_BROWSE`.
+
+The layout is the `sections` setting, one section per line: `key | Label | words min-max | sentences min-max | what to write`. The default is Problem, Method, Results, What is new and Limits at 200 words in total. Edit, add or remove lines freely. The prompt and the format check both follow your lines, and the `style` setting is told to the writer as written. Each article also carries a `basis` field: `full_text`, `abstract` or `stored_text`, how much of the source the writer read.
+
+The `articles` stage runs after the digest and is optional: if the writer fails or its reply fails the format check three times, the run goes on without articles. The result is `articles.json` in the digest folder. Only each item's public fields (title, kind, venue, link, finding, what is new, limitations) are sent. Relevance notes and post ids are not. A prompt that contains one of your `private_markers` is refused. `radar articles [folder]` writes them for a past digest.
 
 ## Knowledge map
 

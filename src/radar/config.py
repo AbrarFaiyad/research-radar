@@ -115,6 +115,30 @@ class PodcastsCfg:
     repo: str = ""  # owner/name of the public GitHub repo whose releases hold the episodes
 
 
+DEFAULT_SECTIONS = [
+    "problem | Problem | 6-30 | 1 | What the work tries to solve and why it is hard",
+    "method | Method | 8-45 | 1-2 | What was built or done, on which system, model or data, and how",
+    "results | Results | 10-60 | 1-3 | The findings with the numbers that carry them, copied exactly",
+    "novelty | What is new | 8-35 | 1 | One sentence on what is new compared with earlier work",
+    "limits | Limits | 5-40 | 1-2 | What the work does not show, or where it may not apply",
+]
+DEFAULT_ARTICLE_STYLE = (
+    "Simple sentences, one idea each. No colons or dashes. No praise or filler words. "
+    "No author names. Write about the work, not about a digest or a reader."
+)
+
+
+@dataclass
+class ArticlesCfg:
+    # An optional short article per digest item. writer: none | codex | ollama | the name of a
+    # file in config/local_writers/ (your own code, kept out of version control).
+    writer: str = "none"
+    timeout_min: float = 20  # per writer reply
+    max_words: int = 200  # whole article; 200 words is about a 60-second read
+    sections: list[str] = field(default_factory=lambda: list(DEFAULT_SECTIONS))
+    style: str = DEFAULT_ARTICLE_STYLE
+
+
 @dataclass
 class KnowledgeCfg:
     enabled: bool = True  # drop work already covered in earlier digests
@@ -148,6 +172,7 @@ class Config:
     builds: BuildsCfg = field(default_factory=BuildsCfg)
     podcasts: PodcastsCfg = field(default_factory=PodcastsCfg)
     knowledge: KnowledgeCfg = field(default_factory=KnowledgeCfg)
+    articles: ArticlesCfg = field(default_factory=ArticlesCfg)
     source: Path | None = None  # the TOML file this config came from
 
     @property
@@ -211,5 +236,6 @@ def load_config(path: Path | None = None, root: Path = REPO_ROOT) -> Config:
         builds=_section(raw, "builds", BuildsCfg),
         podcasts=_section(raw, "podcasts", PodcastsCfg),
         knowledge=_section(raw, "knowledge", KnowledgeCfg),
+        articles=_section(raw, "articles", ArticlesCfg),
         source=path.resolve() if path.exists() else None,
     )

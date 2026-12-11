@@ -244,6 +244,27 @@ def stage_podcast_publish(
     return rec
 
 
+def stage_articles(cfg: Config, folder_name: str | None = None) -> dict:
+    """Write articles.json for the digest with the chosen writer. Off unless [articles] writer is set. A skip raises StageSkipped, a
+    failure RuntimeError."""
+    from . import articles
+
+    if cfg.articles.writer == "none":
+        raise StageSkipped("article writer is off")
+    folder = cfg.digests_dir / folder_name if folder_name else _latest_digest(cfg)
+    if folder is None or not (folder / "codex_result.json").exists():
+        raise StageSkipped("no new digest to write articles for")
+    try:
+        rec = articles.write_articles(cfg, folder)
+    except articles.ArticleError as e:
+        raise RuntimeError(f"articles failed: {e}") from None
+    print(
+        f"articles: wrote {rec['articles']} for {rec['folder']} with {rec['writer']} "
+        f"in {rec['rounds']} round(s)"
+    )
+    return rec
+
+
 def stage_email(
     cfg: Config, folder_name: str | None = None, today_only: bool = False, test: bool = False
 ) -> dict:
@@ -377,6 +398,17 @@ def cmd_podcast(cfg, args) -> int:
                 raise UserError(str(e)) from None
         return 0
     return _locked(cfg, "podcast", lambda: stage_podcast(cfg, args.folder))
+
+
+def cmd_articles(cfg, args) -> int:
+    with RunLock(cfg, owner="articles"):
+        try:
+            stage_articles(cfg, args.folder)
+        except StageSkipped as e:
+            print(f"articles: skipped: {e}")
+        except RuntimeError as e:
+            raise UserError(str(e)) from None
+    return 0
 
 
 def cmd_email(cfg, args) -> int:
@@ -614,6 +646,15 @@ def cmd_daily(cfg, args) -> int:
 
         stages["podcast-publish"] = publish_stage
         optional.add("podcast-publish")
+    if cfg.articles.writer != "none":
+
+        def articles_stage() -> dict:
+            if not made.get("folder"):
+                raise StageSkipped("no new digest to write articles for")
+            return stage_articles(cfg, made["folder"])
+
+        stages["articles"] = articles_stage
+        optional.add("articles")
     if build:
         stages["build"] = build.stage
         optional.add("build")
@@ -797,6 +838,10 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument(
         "--init-repo", action="store_true", help="create the public podcasts repo if missing"
     )
+    ar = sub.add_parser(
+        "articles", help="write a short article per digest item (needs [articles] writer)"
+    )
+    ar.add_argument("folder", nargs="?", help="digest folder name (default: latest)")
     sub.add_parser(
         "notebooklm-login", help="sign in to Google once in the agent's NotebookLM browser"
     )
@@ -846,6 +891,7 @@ HANDLERS = {
     "digest": cmd_digest,
     "graph": cmd_graph,
     "podcast": cmd_podcast,
+    "articles": cmd_articles,
     "notebooklm-login": cmd_notebooklm_login,
     "email-setup": cmd_email_setup,
     "onboard": cmd_onboard,

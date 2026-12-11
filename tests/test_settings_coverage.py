@@ -21,6 +21,7 @@ SECTIONS = {
     "builds": config.BuildsCfg,
     "podcasts": config.PodcastsCfg,
     "knowledge": config.KnowledgeCfg,
+    "articles": config.ArticlesCfg,
 }
 
 

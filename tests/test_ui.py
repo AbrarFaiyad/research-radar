@@ -179,6 +179,7 @@ def test_schema_covers_every_config_section():
         "builds",
         "podcasts",
         "knowledge",
+        "articles",
     }
 
 

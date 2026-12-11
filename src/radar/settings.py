@@ -12,6 +12,9 @@ from typing import Any
 
 import tomlkit
 
+from . import articles
+from .config import REPO_ROOT
+
 
 @dataclass(frozen=True)
 class Field:
@@ -265,6 +268,33 @@ SCHEMA: tuple[Field, ...] = (
         message="must look like owner/name",
     ),
     Field(
+        "articles",
+        "writer",
+        "choice",
+        "Who writes the articles",
+        help="none = no articles. codex and ollama ship with Radar. Any other name is a Python "
+        "file in config/local_writers/ (your own code, not part of the repository).",
+        choices=articles.writer_names(REPO_ROOT),
+    ),
+    Field("articles", "timeout_min", "float", "Article writing timeout (min)", 1, 120),
+    Field("articles", "max_words", "int", "Article length limit (words)", 30, 2000),
+    Field(
+        "articles",
+        "sections",
+        "lines",
+        "Article layout, one section per line",
+        help="key | Label | words min-max | sentences min-max | what to write. "
+        "Example: results | Results | 10-60 | 1-3 | The findings with their numbers",
+        required=True,
+    ),
+    Field(
+        "articles",
+        "style",
+        "str",
+        "Article style rules",
+        help="Told to the writer, for example: plain sentences, no jargon, no author names.",
+    ),
+    Field(
         "knowledge",
         "enabled",
         "bool",
@@ -326,6 +356,7 @@ def _default(f: Field) -> Any:
         "builds": config.BuildsCfg,
         "podcasts": config.PodcastsCfg,
         "knowledge": config.KnowledgeCfg,
+        "articles": config.ArticlesCfg,
     }[f.section]
     for d in dc_fields(cls):
         if d.name == f.key:
@@ -402,6 +433,11 @@ def validate(updates: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]
         errors["email.to"] = "is required when email is on"
     if merged.get("builds.enabled") and not merged.get("builds.repo"):
         errors["builds.repo"] = "is required when daily builds are on"
+    if "articles.sections" in merged and "articles.sections" not in errors:
+        try:
+            articles.parse_sections(list(merged["articles.sections"]))
+        except articles.ArticleError as e:
+            errors["articles.sections"] = str(e)
     if merged.get("podcasts.enabled") and not merged.get("podcasts.repo"):
         errors["podcasts.repo"] = "is required when podcast publishing is on"
     if errors:

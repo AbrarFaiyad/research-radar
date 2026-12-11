@@ -1,6 +1,7 @@
 # Personal data: never commit
 data/
 config/config.toml
+config/local_writers/
 .env
 
 # Python
