@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import smtplib
 from pathlib import Path
@@ -6,7 +7,7 @@ import pytest
 
 from radar.builds import actions
 from radar.builds.local import docker as local_docker
-from radar.config import BuildsCfg, EmailCfg, NotebookLMCfg, PodcastsCfg, load_config
+from radar.config import ArticlesCfg, BuildsCfg, EmailCfg, NotebookLMCfg, PodcastsCfg, load_config
 from radar.db import Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,6 +162,9 @@ def cfg(tmp_path):
     # never the owner's real email or NotebookLM settings
     c.email = EmailCfg()
     c.notebooklm = NotebookLMCfg(enabled=False)
+    # never the owner's real writer or selector (a local file that calls an outside service)
+    c.articles = ArticlesCfg()
+    c.digest = dataclasses.replace(c.digest, selector="codex")
     return c
 
 

@@ -59,6 +59,9 @@ class DigestCfg:
     codex_command: str = "codex"
     codex_model: str = ""
     web_search: bool = True
+    # Who selects and summarizes: "codex", or the name of a file in config/local_writers/.
+    selector: str = "codex"
+    selector_timeout_min: float = 60
 
 
 @dataclass

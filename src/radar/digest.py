@@ -337,7 +337,8 @@ def run_digest(
     if not rows:
         log("No new saved posts since the last digest.")
         return None
-    log(f"sending {len(rows)} candidate posts to Codex for selection and research")
+    who = "Codex" if cfg.digest.selector == "codex" else cfg.digest.selector
+    log(f"sending {len(rows)} candidate posts to {who} for selection and research")
 
     folder = unique_folder(cfg.digests_dir, today.isoformat())
     template = (cfg.root / "prompts" / "codex_digest.md").read_text(encoding="utf-8")
@@ -358,8 +359,13 @@ def run_digest(
     schema_path.write_text(json.dumps(CODEX_SCHEMA, indent=1), encoding="utf-8")
     out_path = folder / "codex_result.json"
 
-    log("running Codex (web search on); this can take several minutes")
-    runner(codex_command(cfg, folder, schema_path, out_path), task)
+    if cfg.digest.selector == "codex":
+        log("running Codex (web search on); this can take several minutes")
+        runner(codex_command(cfg, folder, schema_path, out_path), task)
+    else:
+        from .selector import run_selector
+
+        run_selector(cfg, task, CODEX_SCHEMA, out_path, log)
     result = json.loads(out_path.read_text(encoding="utf-8"))
     result = apply_novelty(result, graph)
     if result["repeats"] and not result["items"]:
@@ -378,7 +384,7 @@ def run_digest(
     # Codex judged every candidate (kept or rejected), so all of them are done. Recorded
     # before audio, so an audio failure never triggers a second Codex run.
     store.record_digest(today.isoformat(), str(folder), [r["id"] for r in rows])
-    log(f"Codex kept {len(result.get('items', []))} of {len(rows)}")
+    log(f"{who} kept {len(result.get('items', []))} of {len(rows)}")
 
     if graph is not None and result.get("items"):
         try:

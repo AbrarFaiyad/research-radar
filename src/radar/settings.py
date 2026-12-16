@@ -120,6 +120,18 @@ SCHEMA: tuple[Field, ...] = (
     Field("digest", "max_candidates", "int", "Max candidates sent to Codex", 1, 300),
     Field("digest", "backlog_days", "float", "Drop saved posts older than (days)", 0.5, 30),
     Field("digest", "web_search", "bool", "Codex web search"),
+    Field(
+        "digest",
+        "selector",
+        "choice",
+        "Who selects and summarizes the digest",
+        help="codex = the built-in Codex run. Any other name is a Python file in "
+        "config/local_writers/ (your own code, not part of the repository).",
+        choices=articles.selector_names(REPO_ROOT),
+    ),
+    Field(
+        "digest", "selector_timeout_min", "float", "Selector timeout (min)", 5, 240, advanced=True
+    ),
     Field("digest", "codex_model", "str", "Codex model (empty = default)"),
     Field(
         "digest",
