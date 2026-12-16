@@ -66,7 +66,7 @@ class Writer:
     name: str
     label: str
     can_browse: bool  # False: the writer cannot open links, so every basis is stored_text
-    ask: Callable[[Config, str], str]
+    ask: Callable[[Config, str, float], str]  # (cfg, prompt, timeout in seconds) -> reply
 
 
 def _range(text: str, what: str, line: str) -> tuple[int, int]:
@@ -220,19 +220,28 @@ def build_prompt(
 
 
 def parse_reply(text: str) -> object:
+    """The JSON in a reply: a fenced block, the whole reply, or the reply with stray
+    backticks around it (a chat page can render a code block as inline code)."""
     text = text.strip()
     fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
-    raw = fenced.group(1) if fenced else text
-    try:
-        return json.loads(raw)
-    except ValueError as e:
-        raise ArticleError("reply was not valid JSON") from e
+    candidates = [fenced.group(1)] if fenced else []
+    candidates += [text, text.strip("`").strip()]
+    start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
+    end = max(text.rfind("}"), text.rfind("]"))
+    if 0 <= start < end:
+        candidates.append(text[start : end + 1])
+    for raw in candidates:
+        try:
+            return json.loads(raw)
+        except ValueError:
+            continue
+    raise ArticleError("reply was not valid JSON")
 
 
 # --- writers ---------------------------------------------------------------------------
 
 
-def _ask_codex(cfg: Config, prompt: str) -> str:
+def _ask_codex(cfg: Config, prompt: str, timeout_s: float) -> str:
     exe = shutil.which(cfg.digest.codex_command) or cfg.digest.codex_command
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "reply.txt"
@@ -251,7 +260,7 @@ def _ask_codex(cfg: Config, prompt: str) -> str:
                 text=True,
                 encoding="utf-8",
                 capture_output=True,
-                timeout=cfg.articles.timeout_min * 60,
+                timeout=timeout_s,
                 check=False,
             )
         except FileNotFoundError as e:
@@ -263,7 +272,7 @@ def _ask_codex(cfg: Config, prompt: str) -> str:
         return out.read_text(encoding="utf-8") if out.exists() else proc.stdout
 
 
-def _ask_ollama(cfg: Config, prompt: str) -> str:
+def _ask_ollama(cfg: Config, prompt: str, timeout_s: float) -> str:
     payload = {
         "model": cfg.llm.model,
         "stream": False,
@@ -275,7 +284,7 @@ def _ask_ollama(cfg: Config, prompt: str) -> str:
         r = httpx.post(
             f"{cfg.llm.host.rstrip('/')}/api/chat",
             json=payload,
-            timeout=cfg.articles.timeout_min * 60,
+            timeout=timeout_s,
         )
         r.raise_for_status()
         return r.json()["message"]["content"]
@@ -303,11 +312,17 @@ def writer_names(root: Path) -> tuple[str, ...]:
     return ("none", *BUILTIN_WRITERS, *[n for n in found if n not in BUILTIN_WRITERS])
 
 
-def load_writer(cfg: Config) -> Writer:
+def selector_names(root: Path) -> tuple[str, ...]:
+    """Who can select the digest: codex, or a file in config/local_writers/. The local model
+    cannot read sources, so it is not offered."""
+    return ("codex", *[n for n in writer_names(root) if n not in ("none", *BUILTIN_WRITERS)])
+
+
+def load_writer(cfg: Config, name: str | None = None) -> Writer:
     """A built-in writer, or the Python file config/local_writers/<name>.py. A local writer file
     defines `ask(prompt: str, timeout_s: float) -> str` and may define `LABEL` and
     `CAN_BROWSE` (default True). It is your own code, kept out of version control."""
-    name = cfg.articles.writer
+    name = name or cfg.articles.writer
     if name in BUILTINS:
         return BUILTINS[name]
     path = local_writer_dir(cfg.root) / f"{name}.py"
@@ -328,7 +343,7 @@ def load_writer(cfg: Config) -> Writer:
         name,
         str(getattr(mod, "LABEL", name)),
         bool(getattr(mod, "CAN_BROWSE", True)),
-        lambda c, prompt: ask(prompt, c.articles.timeout_min * 60),
+        lambda c, prompt, timeout_s: ask(prompt, timeout_s),
     )
 
 
@@ -349,7 +364,7 @@ def write_articles(cfg: Config, folder: Path, writer: Writer | None = None) -> d
     problems: list[str] = []
     for round_no in range(1, ROUNDS + 1):
         try:
-            reply = writer.ask(cfg, prompt)
+            reply = writer.ask(cfg, prompt, cfg.articles.timeout_min * 60)
         except ArticleError:
             raise
         except Exception as e:  # noqa: BLE001 - a local writer is your own code: report, do not crash

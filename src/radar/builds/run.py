@@ -93,7 +93,7 @@ class LocalSteps:
 
     @staticmethod
     def available() -> bool:
-        return docker_module.available()
+        return docker_module.ensure_running()
 
     @staticmethod
     def image_present() -> bool:

@@ -11,6 +11,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
 
 DOCKERFILE = Path(__file__).with_name("Dockerfile")
 DOCKER_FALLBACK = "C:/Program Files/Docker/Docker/resources/bin/docker.exe"
+DOCKER_DESKTOP = "C:/Program Files/Docker/Docker/Docker Desktop.exe"
+START_WAIT_S = 180
+START_POLL_S = 5
 DOCKER_TIMEOUT_S = 60
 BUILD_TIMEOUT_S = 1800
 LABEL = "radar-build=1"
@@ -82,6 +86,45 @@ def image_tag() -> str:
 
 def available(run: DockerFn | None = None) -> bool:
     return _ok(run, ["info"])
+
+
+def _launch_desktop() -> bool:
+    """Start Docker Desktop if it is installed here. True when it was started."""
+    if not Path(DOCKER_DESKTOP).exists():
+        return False
+    try:
+        subprocess.Popen(  # noqa: S603 - fixed path, no shell
+            [DOCKER_DESKTOP],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def ensure_running(
+    run: DockerFn | None = None,
+    launch: Callable[[], bool] = _launch_desktop,
+    wait_s: float = START_WAIT_S,
+    poll_s: float = START_POLL_S,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """True when the Docker engine answers. If it does not, start Docker Desktop once and
+    wait up to wait_s for the engine, so a PC where Docker does not start at login still builds."""
+    if available(run):
+        return True
+    if not launch():
+        return False
+    waited = 0.0
+    while waited < wait_s:
+        sleep(poll_s)
+        waited += poll_s
+        if available(run):
+            return True
+    return False
 
 
 def image_present(run: DockerFn | None = None) -> bool:

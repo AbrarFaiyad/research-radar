@@ -191,3 +191,45 @@ def test_dockerfile_pins_and_drops_root():
     assert "sha256sum -c" in DOCKERFILE_TEXT
     assert "sudo" not in DOCKERFILE_TEXT.lower()
     assert "WORKDIR /out/work" in lines
+
+
+def _rc(code):
+    import subprocess
+
+    return subprocess.CompletedProcess([], code, "", "")
+
+
+def test_ensure_running_returns_at_once_when_docker_answers():
+    from radar.builds.local import docker as d
+
+    launched = []
+    assert d.ensure_running(run=lambda a, t: _rc(0), launch=lambda: launched.append(1) or True)
+    assert launched == []
+
+
+def test_ensure_running_starts_desktop_and_waits_for_the_engine():
+    from radar.builds.local import docker as d
+
+    answers = iter([1, 1, 1, 0])
+    slept = []
+    ok = d.ensure_running(
+        run=lambda a, t: _rc(next(answers)),
+        launch=lambda: True,
+        wait_s=60,
+        poll_s=5,
+        sleep=slept.append,
+    )
+    assert ok and slept == [5, 5, 5]
+
+
+def test_ensure_running_gives_up_after_the_wait_or_without_desktop():
+    from radar.builds.local import docker as d
+
+    down = lambda a, t: _rc(1)  # noqa: E731
+    slept = []
+    assert not d.ensure_running(
+        run=down, launch=lambda: True, wait_s=20, poll_s=5, sleep=slept.append
+    )
+    assert len(slept) == 4
+    assert not d.ensure_running(run=down, launch=lambda: False, sleep=slept.append)
+    assert len(slept) == 4

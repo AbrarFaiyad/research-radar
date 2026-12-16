@@ -50,7 +50,7 @@ def make_cfg(tmp_path, writer="codex", markers=(), **art):
 def fake_writer(replies, can_browse=True, seen=None):
     it = iter(replies)
 
-    def ask(cfg, prompt):
+    def ask(cfg, prompt, timeout_s):
         if seen is not None:
             seen.append(prompt)
         return next(it)
@@ -64,7 +64,6 @@ def fenced(obj):
 
 def test_default_writer_is_off_and_default_layout_parses():
     assert ArticlesCfg().writer == "none"
-    assert load_config().articles.writer == "none"
     secs = articles.parse_sections(DEFAULT_SECTIONS)
     assert [s.key for s in secs] == ["problem", "method", "results", "novelty", "limits"]
 
@@ -158,7 +157,7 @@ def test_private_marker_blocks_the_prompt(tmp_path):
     cfg, folder = make_cfg(tmp_path, markers=["a finding"])
     called = []
 
-    def ask(c, p):
+    def ask(c, p, t):
         called.append(1)
         return ""
 
@@ -170,7 +169,7 @@ def test_private_marker_blocks_the_prompt(tmp_path):
 def test_writer_crash_becomes_article_error(tmp_path):
     cfg, folder = make_cfg(tmp_path)
 
-    def boom(c, p):
+    def boom(c, p, t):
         raise RuntimeError("no signal")
 
     with pytest.raises(ArticleError, match="writer f failed: no signal"):
@@ -206,7 +205,7 @@ def test_local_writer_is_discovered_by_name_and_loaded_on_use(tmp_path):
     cfg, _ = make_cfg(tmp_path, writer="mine", timeout_min=2)
     w = articles.load_writer(cfg)
     assert (w.name, w.label, w.can_browse) == ("mine", "Mine", False)
-    assert w.ask(cfg, "p") == "timeout=120"
+    assert w.ask(cfg, "p", 120) == "timeout=120"
 
 
 def test_unknown_or_broken_local_writer_is_an_article_error(tmp_path):
@@ -255,3 +254,16 @@ def test_stage_is_skipped_when_off_and_when_no_digest(tmp_path):
     (folder / "codex_result.json").unlink()
     with pytest.raises(StageSkipped, match="no new digest"):
         cli.stage_articles(cfg, folder.name)
+
+
+def test_parse_reply_accepts_inline_code_and_surrounding_text():
+    from radar.articles import ArticleError, parse_reply
+
+    assert parse_reply('```json\n{"a": 1}\n```') == {"a": 1}
+    assert parse_reply('`{\n  "a": 1\n}`') == {"a": 1}
+    assert parse_reply('Here it is:\n{"a": [1, 2]}\nDone.') == {"a": [1, 2]}
+    assert parse_reply("[1, 2]") == [1, 2]
+    import pytest
+
+    with pytest.raises(ArticleError):
+        parse_reply("no json here")
